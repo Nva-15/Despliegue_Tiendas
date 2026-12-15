@@ -1,0 +1,583 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Despliegue en Tiendas</title>
+<style>
+  :root{
+    --bg:#f1f4f8; --card:#fff; --line:#dfe5ee; --text:#1d2939; --muted:#667085;
+    --blue:#1f5fbf; --blue-d:#174a96; --blue-l:#eaf1fc;
+    --ok:#12804a; --ok-l:#e3f6ec; --err:#c0322b; --err-l:#fde8e7;
+    --warn:#b25e09; --warn-l:#fdf0dc; --vio:#7a3fb5; --vio-l:#f1e8fb; --gray-l:#eef1f5;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;font:13px/1.45 "Segoe UI",system-ui,-apple-system,Arial,sans-serif;color:var(--text);background:var(--bg)}
+  .wrap{display:grid;grid-template-columns:400px 1fr;gap:14px;padding:14px;align-items:start;min-height:100vh}
+  @media (max-width:1000px){.wrap{grid-template-columns:1fr}}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 16px;margin-bottom:14px;box-shadow:0 1px 2px rgba(16,24,40,.04)}
+  h2{display:flex;align-items:center;gap:9px;margin:0 0 12px;font-size:16px;font-weight:600}
+  h2 .n{display:inline-grid;place-items:center;width:24px;height:24px;border-radius:50%;background:var(--blue);color:#fff;font-size:12px;font-weight:700;flex:none}
+  h3{font-size:13px;margin:14px 0 6px;font-weight:600}
+  .muted{color:var(--muted)} .small{font-size:12px}
+  .drop{border:1.5px dashed #a9bfe3;border-radius:8px;background:#f8fbff;padding:14px;text-align:center}
+  .drop.over{background:var(--blue-l);border-color:var(--blue)}
+  .drop b{display:block;margin-bottom:6px;font-weight:600}
+  button,.btn{font:inherit;border:1px solid transparent;border-radius:6px;padding:7px 12px;cursor:pointer;background:var(--blue);color:#fff;font-weight:600}
+  button:hover{background:var(--blue-d)}
+  button.sec{background:#fff;color:var(--blue);border-color:#b9cdee}
+  button.sec:hover{background:var(--blue-l)}
+  button.danger{background:#fff;color:var(--err);border-color:#f1b8b4;font-weight:500;padding:4px 9px;font-size:12px}
+  button.big{width:100%;padding:11px;font-size:14px}
+  button:disabled{opacity:.45;cursor:not-allowed}
+  input[type=text],input[type=number],select,textarea{font:inherit;border:1px solid #cdd5e1;border-radius:6px;padding:6px 8px;background:#fff;color:var(--text)}
+  input[type=number]{width:74px}
+  label{cursor:pointer}
+  .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+  .stack>*+*{margin-top:8px}
+  .seg{display:grid;grid-template-columns:repeat(3,1fr);border:1px solid #b9cdee;border-radius:7px;overflow:hidden}
+  .seg label{text-align:center;padding:8px 4px;font-weight:600;color:var(--blue);border-right:1px solid #b9cdee;user-select:none}
+  .seg label:last-child{border-right:0}
+  .seg input{display:none}
+  .seg label:has(input:checked){background:var(--blue);color:#fff}
+  .seg2{grid-template-columns:repeat(2,1fr)}
+  .panel{border:1px solid var(--line);background:#fafbfd;border-radius:8px;padding:11px;margin-top:10px}
+  .console{width:100%;min-height:120px;background:#0f1b2d;color:#d7f7d0;border:0;border-radius:7px;padding:10px;font:12.5px/1.45 Consolas,"Cascadia Mono",monospace;resize:vertical}
+  .console::placeholder{color:#6f8aa8}
+  .opt{display:flex;gap:8px;align-items:flex-start;margin:6px 0}
+  .opt input[type=checkbox],.opt input[type=radio]{margin-top:3px}
+  .hint{font-size:12px;color:var(--muted);margin-top:4px}
+  .kv{display:grid;grid-template-columns:auto 1fr;gap:4px 10px;align-items:center}
+  .badge{display:inline-block;padding:2px 9px;border-radius:999px;font-size:11.5px;font-weight:600;white-space:nowrap;background:var(--gray-l);color:#475467}
+  .b-ok{background:var(--ok-l);color:var(--ok)} .b-err{background:var(--err-l);color:var(--err)}
+  .b-warn{background:var(--warn-l);color:var(--warn)} .b-vio{background:var(--vio-l);color:var(--vio)}
+  .b-blue{background:var(--blue-l);color:var(--blue)}
+  .tabs{display:flex;gap:4px;border-bottom:1px solid var(--line);margin:-4px 0 12px}
+  .tabs button{background:none;color:var(--muted);border:0;border-bottom:2px solid transparent;border-radius:0;padding:8px 12px;font-weight:600}
+  .tabs button.on{color:var(--blue);border-bottom-color:var(--blue)}
+  .chips{display:flex;flex-wrap:wrap;gap:8px}
+  .chip{border:1px solid #cdd5e1;border-radius:8px;padding:7px 10px;background:#fff;cursor:pointer;display:flex;gap:8px;align-items:center;user-select:none}
+  .chip.on{border-color:var(--blue);background:var(--blue-l)}
+  .chip.part{border-color:#8fb0e3;background:#f5f9ff}
+  .chip .c{font-size:11.5px;color:var(--muted)}
+  .filters{display:flex;flex-wrap:wrap;gap:6px 18px;margin:12px 0}
+  .tbl-wrap{border:1px solid var(--line);border-radius:8px;overflow:auto;max-height:calc(100vh - 330px);min-height:220px}
+  table{border-collapse:collapse;width:100%}
+  th,td{padding:7px 10px;border-bottom:1px solid #edf0f5;text-align:left;vertical-align:top}
+  th{position:sticky;top:0;background:#f6f8fb;font-size:11.5px;text-transform:uppercase;letter-spacing:.02em;color:#475467;z-index:1}
+  tr.dis td{color:#98a2b3}
+  tr.click{cursor:pointer} tr.click:hover td{background:#f8fbff}
+  td.ip,td.mono{font-family:Consolas,monospace;font-size:12px}
+  .bar{height:10px;background:#e7ecf3;border-radius:99px;overflow:hidden}
+  .bar>div{height:100%;width:0;background:linear-gradient(90deg,#1f5fbf,#12804a);transition:width .4s}
+  .mini{height:4px;background:#e7ecf3;border-radius:9px;overflow:hidden;margin-top:4px}
+  .mini>div{height:100%;background:var(--blue)}
+  .stats{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
+  .stat{border:1px solid var(--line);border-radius:8px;padding:6px 11px;min-width:92px;background:#fff;cursor:pointer}
+  .stat.on{border-color:var(--blue);box-shadow:0 0 0 2px var(--blue-l)}
+  .stat b{display:block;font-size:18px}
+  pre.out{margin:6px 0 0;white-space:pre-wrap;background:#0f1b2d;color:#d7f7d0;border-radius:6px;padding:8px;font:12px/1.4 Consolas,monospace;max-height:260px;overflow:auto}
+  .alert{border-radius:8px;padding:10px 12px;margin-top:10px;font-size:12.5px}
+  .alert.info{background:var(--blue-l);color:#183f7a}
+  .alert.err{background:var(--err-l);color:#7d1d18}
+  .alert.ok{background:var(--ok-l);color:#0c5a34}
+  code{font-family:Consolas,monospace;background:#eef2f7;border-radius:4px;padding:1px 5px;font-size:12px}
+  .cmdbox{display:flex;gap:6px;align-items:center;margin-top:6px}
+  .cmdbox code{flex:1;padding:6px 8px;overflow:auto;white-space:nowrap}
+  .empty{padding:40px 10px;text-align:center;color:var(--muted)}
+  .hidden{display:none!important}
+  .sel-count{font-weight:700;color:var(--blue)}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<!-- ======================================================= COLUMNA IZQUIERDA -->
+<div>
+  <div class="card">
+    <h2><span class="n">1</span>Importar listado de tiendas</h2>
+    <div class="drop" id="drop">
+      <b>Seleccione o arrastre el archivo .xlsx</b>
+      <input type="file" id="fXlsx" accept=".xlsx,.xls,.xlsm,.csv">
+    </div>
+    <div class="row" style="margin-top:10px">
+      <button class="danger" id="btnLimpiar" disabled>Limpiar listado</button>
+      <span class="small muted" id="impInfo">Una hoja por marca (BB, CW, PP…). Columnas <b>Tienda</b> e <b>IP</b>; opcionales <b>Status Final</b> y <b>Observaciones</b>.</span>
+    </div>
+    <div id="impAlert"></div>
+  </div>
+
+  <div class="card">
+    <h2><span class="n">2</span>Acción a realizar</h2>
+    <div class="seg" id="segAccion">
+      <label><input type="radio" name="accion" value="script" checked>Ejecutar</label>
+      <label><input type="radio" name="accion" value="copiar">Copiar archivo</label>
+      <label><input type="radio" name="accion" value="depurar">Depurar</label>
+    </div>
+
+    <!-- EJECUTAR -->
+    <div class="panel" id="pScript">
+      <div class="seg seg2">
+        <label><input type="radio" name="origen" value="archivo" checked>Archivo .bat / .ps1</label>
+        <label><input type="radio" name="origen" value="consola">Escribir comando</label>
+      </div>
+      <div id="oArchivo" style="margin-top:10px">
+        <input type="file" id="fScript" accept=".bat,.cmd,.ps1">
+        <div class="hint" id="scriptInfo">El script se incrusta en el ejecutor y se lanza en cada tienda.</div>
+      </div>
+      <div id="oConsola" class="hidden" style="margin-top:10px">
+        <div class="row" style="margin-bottom:6px">
+          <label><input type="radio" name="shell" value="cmd" checked> CMD</label>
+          <label><input type="radio" name="shell" value="ps"> PowerShell</label>
+        </div>
+        <textarea class="console" id="txtCmd" spellcheck="false" placeholder="sc query APILocalService&#10;dir D:\Despliegues"></textarea>
+      </div>
+      <h3>Opciones de ejecución</h3>
+      <div class="kv">
+        <span>Método</span>
+        <select id="metodo">
+          <option value="smb">Servicio temporal por SMB (recomendado)</option>
+          <option value="winrm">WinRM (si está habilitado)</option>
+        </select>
+        <span>Tiempo máximo</span>
+        <span><input type="number" id="timeout" value="600" min="30" step="30"> segundos por tienda</span>
+      </div>
+      <div class="opt"><input type="checkbox" id="conservar"><label for="conservar">Conservar script y log en <code>D:\Despliegues\_scripts</code> (por defecto se borran al terminar)</label></div>
+      <div class="hint">Códigos de salida: <code>exit 0</code> = Completado, <code>exit 2</code> = No aplica, otro = Falló. Lo que imprima el script aparece en el detalle. Con el método SMB se ejecuta como SYSTEM.</div>
+    </div>
+
+    <!-- COPIAR -->
+    <div class="panel hidden" id="pCopiar">
+      <input type="file" id="fArchivo" accept=".zip,.rar,.7z">
+      <div class="hint" id="archivoInfo">Solo se lee el nombre y tamaño. El ejecutor debe quedar en la <b>misma carpeta</b> que este archivo.</div>
+      <h3>Destino en la tienda</h3>
+      <div class="opt"><input type="radio" name="destino" id="dDesp" value="despliegues" checked><label for="dDesp"><code>D:\Despliegues</code> (recomendado; se crea si no existe)</label></div>
+      <div class="opt"><input type="radio" name="destino" id="dRaiz" value="raiz"><label for="dRaiz"><code>D:\</code> raíz del disco</label></div>
+      <div class="opt"><input type="checkbox" id="subFecha" checked><label for="subFecha">Crear subcarpeta con la fecha → <code id="rutaEj"></code></label></div>
+      <h3>Si el archivo ya existe</h3>
+      <div class="row">
+        <label><input type="radio" name="existe" value="sobrescribir" checked> Sobrescribir</label>
+        <label><input type="radio" name="existe" value="omitir"> Omitir</label>
+      </div>
+      <div class="opt" style="margin-top:8px"><input type="checkbox" id="hash"><label for="hash">Verificar hash SHA256 (más lento: vuelve a leer el archivo en cada tienda)</label></div>
+      <div class="opt"><input type="checkbox" id="autoDep" checked><label for="autoDep">Después de copiar, depurar en <code>D:\Despliegues</code> lo que tenga más de <input type="number" id="autoDias" value="30" min="1"> días</label></div>
+      <div class="hint">La depuración nunca toca la raíz de D:\ ni otras carpetas, solo el contenido de <code>D:\Despliegues</code>.</div>
+    </div>
+
+    <!-- DEPURAR -->
+    <div class="panel hidden" id="pDepurar">
+      <div class="opt"><span>Borrar en <code>D:\Despliegues</code> lo que tenga más de <input type="number" id="depDias" value="30" min="1"> días</span></div>
+      <div class="opt"><input type="checkbox" id="simular" checked><label for="simular"><b>Solo simular</b>: muestra qué se borraría y cuánto espacio se libera, sin borrar nada</label></div>
+      <div class="hint">La antigüedad se toma del nombre de la subcarpeta (<code>2026-12-15</code>) o de la fecha de modificación. Solo se borra dentro de <code>D:\Despliegues</code>.</div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2><span class="n">3</span>Credenciales y ejecución</h2>
+    <div class="kv">
+      <span>Usuario 1</span><input type="text" id="u1" value=".\administrador">
+      <span>Usuario 2</span><input type="text" id="u2" value=".\caja">
+      <span>En paralelo</span><span><input type="number" id="paralelo" value="5" min="1" max="30"> tiendas a la vez</span>
+    </div>
+    <div class="hint">Las contraseñas <b>no</b> se escriben aquí: el ejecutor las pide al iniciar y no las guarda. Se prueban en orden y el informe indica cuál funcionó.</div>
+    <div style="margin-top:14px"><button class="big" id="btnGenerar">Generar ejecutor (<span id="selBtn">0</span> tiendas)</button></div>
+    <div id="genAlert"></div>
+  </div>
+</div>
+
+<!-- ======================================================= COLUMNA DERECHA -->
+<div class="card" style="min-height:calc(100vh - 28px)">
+  <div class="tabs">
+    <button class="on" data-tab="tTiendas">Selección de tiendas</button>
+    <button data-tab="tProgreso">Progreso de ejecución <span class="badge" id="progBadge" style="margin-left:6px">Sin datos</span></button>
+  </div>
+
+  <!-- TIENDAS -->
+  <div id="tTiendas">
+    <div id="noData" class="empty">Importe el Excel de tiendas para comenzar.</div>
+    <div id="selUI" class="hidden">
+      <div class="chips" id="chips"></div>
+      <div class="filters">
+        <label><input type="checkbox" id="fSimph"> Incluir tiendas <b>SIMPHONY</b> <span class="muted" id="cSimph"></span></label>
+        <label><input type="checkbox" id="fInact" checked> Excluir cerradas / apagadas <span class="muted" id="cInact"></span></label>
+        <label><input type="checkbox" id="fBloq" checked> Excluir "no dejan manipular" <span class="muted" id="cBloq"></span></label>
+      </div>
+      <div class="row" style="margin-bottom:10px">
+        <input type="text" id="buscar" placeholder="Buscar tienda, código o IP…" style="flex:1;min-width:200px">
+        <button class="sec" id="btnTodo">Seleccionar visibles</button>
+        <button class="sec" id="btnNada">Quitar visibles</button>
+        <span>Seleccionadas: <span class="sel-count" id="selCount">0</span></span>
+      </div>
+      <div class="tbl-wrap">
+        <table>
+          <thead><tr><th style="width:34px"><input type="checkbox" id="chkAll"></th><th>Marca</th><th>Tienda</th><th>IP</th><th>Sistema</th><th>Status</th><th>Observación</th></tr></thead>
+          <tbody id="tbTiendas"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- PROGRESO -->
+  <div id="tProgreso" class="hidden">
+    <div class="row">
+      <button class="sec" id="btnVigilar">Vigilar carpeta del ejecutor (en vivo)</button>
+      <label class="btn sec" style="background:#fff;color:var(--blue);border:1px solid #b9cdee">Cargar resultado .json<input type="file" id="fRes" accept=".json" class="hidden"></label>
+      <button class="sec" id="btnXlsx" disabled>Descargar informe (.xlsx)</button>
+      <button class="sec" id="btnReint" disabled>Reintentar no exitosas</button>
+    </div>
+    <div class="hint" id="vigInfo">Elija la carpeta donde ejecuta el <code>.ps1</code>: la web lee <code>estado.json</code> cada segundo (Edge o Chrome).</div>
+    <div id="progUI" class="hidden">
+      <div class="row" style="justify-content:space-between;margin-top:14px">
+        <b id="progTitulo"></b><b id="progPct">0%</b>
+      </div>
+      <div class="bar" style="margin-top:6px"><div id="progBar"></div></div>
+      <div class="small muted" id="progSub" style="margin-top:6px"></div>
+      <div class="stats" id="stats"></div>
+      <div class="tbl-wrap">
+        <table>
+          <thead><tr><th>Tienda</th><th>IP</th><th>Sistema</th><th>Estado</th><th>Cred.</th><th>Detalle</th></tr></thead>
+          <tbody id="tbProg"></tbody>
+        </table>
+      </div>
+    </div>
+    <div id="progEmpty" class="empty">Aún no hay ejecución que mostrar.<br>Genere el ejecutor, córralo y luego vigile su carpeta o cargue el resultado.</div>
+  </div>
+</div>
+</div>
+
+<script>/*XLSX_LIB*/</script>
+<script>
+const EJECUTOR_B64 = "/*EJECUTOR_B64*/";
+const MARCAS = {BB:'Bembos',CW:'China Wok',DB:'Don Belisario',PP:'Popeyes',DD:"Dunkin'",PJ:'Papa Johns'};
+const RX_SIMPH = /s[iy]m(ph|p|f)on[iy]/i;
+const RX_INACT = /apagad|cerrad|cerr[oó]\b|remodel|no existe|a[uú]n no apert/i;
+const RX_BLOQ  = /no dejan|no permit|no manipul/i;
+
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const norm = s => String(s ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().trim();
+
+let tiendas = [];           // {id,marca,codigo,tienda,ip,sistema,status,obs,inactiva,bloqueada,dup}
+let sel = new Set();
+let archivoSel = null, scriptSel = null;
+let estado = null, dirHandle = null, vigTimer = null, filtroEstado = null;
+
+/* ------------------------------------------------------------------ importación */
+function headerIdx(row){
+  const h = row.map(norm);
+  const find = (...names) => h.findIndex(x => names.includes(x));
+  const t = find('tienda','nombre','equipo','local');
+  const ip = find('ip','servidor','direccion ip','ip servidor');
+  if (t < 0 || ip < 0) return null;
+  return { t, ip, st: find('status final','status','estado','estado final'), obs: find('observaciones','observacion','obs','comentario','comentarios'), marca: find('marca') };
+}
+
+function importar(wb){
+  const out = []; const hojas = [];
+  for (const name of wb.SheetNames){
+    const rows = XLSX.utils.sheet_to_json(wb.Sheets[name], {header:1, defval:null, raw:false, blankrows:false});
+    let hi = -1, idx = null;
+    for (let i = 0; i < Math.min(rows.length, 15); i++){ idx = headerIdx(rows[i] || []); if (idx){ hi = i; break; } }
+    if (!idx) continue;
+    let n = 0;
+    for (const r of rows.slice(hi + 1)){
+      const tienda = String(r[idx.t] ?? '').replace(/\s+/g,' ').trim();
+      const ip = String(r[idx.ip] ?? '').trim();
+      if (!tienda && !ip) continue;
+      const obs = idx.obs >= 0 ? String(r[idx.obs] ?? '').trim() : '';
+      const status = idx.st >= 0 ? String(r[idx.st] ?? '').trim() : '';
+      const m = tienda.match(/^([A-Za-z]{1,4}\s?\d+)/);
+      const marcaCol = idx.marca >= 0 ? String(r[idx.marca] ?? '').trim() : '';
+      const marca = marcaCol || MARCAS[name.trim().toUpperCase()] || name.trim();
+      out.push({
+        marca, codigo: m ? m[1].replace(/\s/g,'').toUpperCase() : '', tienda: tienda || ip, ip,
+        ipOk: /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.test(ip) && ip.split('.').every(x => +x <= 255),
+        sistema: RX_SIMPH.test(obs) ? 'SIMPHONY' : 'PIXEL', status, obs,
+        inactiva: /^cerrado$/i.test(status) || RX_INACT.test(obs),
+        bloqueada: RX_BLOQ.test(obs)
+      });
+      n++;
+    }
+    if (n) hojas.push(`${name} (${n})`);
+  }
+  const vistos = {};
+  out.forEach((t,i) => { t.id = i; if (t.ip){ if (vistos[t.ip] !== undefined){ t.dup = true; out[vistos[t.ip]].dup = true; } else vistos[t.ip] = i; } });
+  return { out, hojas };
+}
+
+function cargarArchivo(file){
+  const rd = new FileReader();
+  rd.onload = e => {
+    try {
+      const wb = XLSX.read(new Uint8Array(e.target.result), {type:'array', cellDates:true});
+      const { out, hojas } = importar(wb);
+      if (!out.length) { $('impAlert').innerHTML = `<div class="alert err">No se encontró ninguna hoja con columnas <b>Tienda</b> e <b>IP</b>.</div>`; return; }
+      tiendas = out; sel = new Set();
+      const malas = out.filter(t => !t.ipOk).length, dups = out.filter(t => t.dup).length;
+      $('impInfo').innerHTML = `<b>${out.length}</b> tiendas de <b>${esc(file.name)}</b>`;
+      $('impAlert').innerHTML = `<div class="alert ok">Hojas leídas: ${esc(hojas.join(', '))}</div>` +
+        (malas ? `<div class="alert err">${malas} filas con IP inválida (no se pueden seleccionar).</div>` : '') +
+        (dups ? `<div class="alert err">${dups} filas con IP repetida (marcadas en la tabla).</div>` : '');
+      $('btnLimpiar').disabled = false;
+      render();
+    } catch (err) { $('impAlert').innerHTML = `<div class="alert err">No se pudo leer el archivo: ${esc(err.message)}</div>`; }
+  };
+  rd.readAsArrayBuffer(file);
+}
+
+/* ------------------------------------------------------------------ selección */
+function elegible(t){
+  if (!t.ipOk) return 'IP inválida';
+  if (t.sistema === 'SIMPHONY' && !$('fSimph').checked) return 'Simphony (no incluida)';
+  if (t.inactiva && $('fInact').checked) return 'Cerrada / apagada';
+  if (t.bloqueada && $('fBloq').checked) return 'No dejan manipular';
+  return '';
+}
+const seleccionadas = () => tiendas.filter(t => sel.has(t.id) && !elegible(t));
+
+function visibles(){
+  const q = norm($('buscar').value);
+  return tiendas.filter(t => !q || norm(`${t.tienda} ${t.codigo} ${t.ip} ${t.marca} ${t.obs}`).includes(q));
+}
+
+function render(){
+  const hay = tiendas.length > 0;
+  $('noData').classList.toggle('hidden', hay); $('selUI').classList.toggle('hidden', !hay);
+  if (!hay) { updCount(); return; }
+  $('cSimph').textContent = `(${tiendas.filter(t => t.sistema === 'SIMPHONY').length})`;
+  $('cInact').textContent = `(${tiendas.filter(t => t.inactiva).length})`;
+  $('cBloq').textContent  = `(${tiendas.filter(t => t.bloqueada).length})`;
+
+  // chips por marca
+  const marcas = [...new Set(tiendas.map(t => t.marca))];
+  $('chips').innerHTML = marcas.map(m => {
+    const el = tiendas.filter(t => t.marca === m && !elegible(t));
+    const s = el.filter(t => sel.has(t.id)).length;
+    const total = tiendas.filter(t => t.marca === m).length;
+    const cls = el.length && s === el.length ? 'on' : (s ? 'part' : '');
+    return `<div class="chip ${cls}" data-marca="${esc(m)}"><input type="checkbox" ${cls==='on'?'checked':''} tabindex="-1"><b>${esc(m)}</b><span class="c">${s}/${el.length} · ${total} total</span></div>`;
+  }).join('');
+  $('chips').querySelectorAll('.chip').forEach(ch => ch.onclick = () => {
+    const el = tiendas.filter(t => t.marca === ch.dataset.marca && !elegible(t));
+    const todas = el.every(t => sel.has(t.id));
+    el.forEach(t => todas ? sel.delete(t.id) : sel.add(t.id));
+    render();
+  });
+
+  const vis = visibles();
+  $('tbTiendas').innerHTML = vis.map(t => {
+    const why = elegible(t);
+    const on = sel.has(t.id) && !why;
+    const sis = t.sistema === 'SIMPHONY' ? '<span class="badge b-vio">SIMPHONY</span>' : '<span class="badge b-blue">PIXEL</span>';
+    const avisos = [];
+    if (why) avisos.push(`<span class="badge b-warn">🔒 ${esc(why)}</span>`);
+    if (t.dup) avisos.push('<span class="badge b-err">IP repetida</span>');
+    if (t.obs && !RX_SIMPH.test(t.obs)) avisos.push(`<span class="small">${esc(t.obs.length > 70 ? t.obs.slice(0,70)+'…' : t.obs)}</span>`);
+    return `<tr class="${why?'dis':''}"><td><input type="checkbox" data-id="${t.id}" ${on?'checked':''} ${why?'disabled':''}></td>
+      <td>${esc(t.marca)}</td><td>${esc(t.tienda)}</td><td class="ip">${esc(t.ip)}</td><td>${sis}</td><td>${esc(t.status)}</td><td>${avisos.join(' ')}</td></tr>`;
+  }).join('') || `<tr><td colspan="7" class="empty">Sin resultados</td></tr>`;
+  $('tbTiendas').querySelectorAll('input[data-id]').forEach(cb => cb.onchange = () => { cb.checked ? sel.add(+cb.dataset.id) : sel.delete(+cb.dataset.id); render(); });
+  const visEl = vis.filter(t => !elegible(t));
+  $('chkAll').checked = visEl.length > 0 && visEl.every(t => sel.has(t.id));
+  updCount();
+}
+function updCount(){ const n = seleccionadas().length; $('selCount').textContent = n; $('selBtn').textContent = n; }
+
+/* ------------------------------------------------------------------ acción */
+const val = name => document.querySelector(`input[name="${name}"]:checked`).value;
+function syncAccion(){
+  const a = val('accion');
+  $('pScript').classList.toggle('hidden', a !== 'script');
+  $('pCopiar').classList.toggle('hidden', a !== 'copiar');
+  $('pDepurar').classList.toggle('hidden', a !== 'depurar');
+  const o = val('origen');
+  $('oArchivo').classList.toggle('hidden', o !== 'archivo'); $('oConsola').classList.toggle('hidden', o !== 'consola');
+  const hoy = new Date().toISOString().slice(0,10);
+  const base = val('destino') === 'raiz' ? 'D:\\' : 'D:\\Despliegues\\';
+  $('rutaEj').textContent = base + ($('subFecha').checked ? hoy + '\\' : '') + (archivoSel ? archivoSel.name : 'archivo.zip');
+}
+
+const fmtMB = b => (b / 1048576).toLocaleString('es', {maximumFractionDigits:1}) + ' MB';
+function toB64(bytes){ let s = ''; for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000)); return btoa(s); }
+const utf8 = s => new TextEncoder().encode(s);
+const safeName = n => n.replace(/[^A-Za-z0-9._-]/g, '_');
+
+async function prepararScript(){
+  if (val('origen') === 'consola'){
+    const txt = $('txtCmd').value.trim();
+    if (!txt) throw new Error('Escriba el comando a ejecutar.');
+    if (val('shell') === 'cmd'){
+      const body = '@echo off\r\nchcp 65001 >nul\r\n' + txt.replace(/\r?\n/g, '\r\n') + '\r\nexit /b %ERRORLEVEL%\r\n';
+      return { nombre: 'comando.bat', tipo: 'bat', origen: 'consola', bytes: utf8(body) };
+    }
+    const body = '\ufeff' + txt.replace(/\r?\n/g, '\r\n') + '\r\nif ($LASTEXITCODE) { exit $LASTEXITCODE }\r\n';
+    return { nombre: 'comando.ps1', tipo: 'ps1', origen: 'consola', bytes: utf8(body) };
+  }
+  if (!scriptSel) throw new Error('Seleccione el archivo .bat o .ps1.');
+  let bytes = new Uint8Array(await scriptSel.arrayBuffer());
+  const ps1 = /\.ps1$/i.test(scriptSel.name);
+  if (ps1 && !(bytes[0] === 0xEF && bytes[1] === 0xBB) && !(bytes[0] === 0xFF)) {
+    // PowerShell 5.1 lee como ANSI un .ps1 UTF-8 sin BOM: se lo añadimos si hace falta
+    try { new TextDecoder('utf-8', {fatal:true}).decode(bytes); if (bytes.some(b => b > 127)) bytes = new Uint8Array([0xEF,0xBB,0xBF, ...bytes]); } catch {}
+  }
+  return { nombre: safeName(scriptSel.name), tipo: ps1 ? 'ps1' : 'bat', origen: 'archivo', bytes };
+}
+
+async function generar(lista){
+  const box = $('genAlert'); box.innerHTML = '';
+  try {
+    lista = lista || seleccionadas();
+    if (!lista.length) throw new Error('No hay tiendas seleccionadas.');
+    const accion = val('accion');
+    const usuarios = [$('u1').value.trim(), $('u2').value.trim()].filter(Boolean);
+    if (!usuarios.length) throw new Error('Indique al menos un usuario.');
+    const cfg = {
+      generado: new Date().toLocaleString('es'), accion, usuarios,
+      paralelo: Math.max(1, Math.min(30, +$('paralelo').value || 5)),
+      timeoutSeg: Math.max(30, +$('timeout').value || 600), metodo: $('metodo').value, conservar: $('conservar').checked,
+      depurar: { auto: false, dias: 30, simular: false },
+      tiendas: lista.map(t => ({ marca: t.marca, codigo: t.codigo, tienda: t.tienda, ip: t.ip, sistema: t.sistema }))
+    };
+    let sufijo = accion;
+    if (accion === 'script'){
+      const s = await prepararScript();
+      cfg.script = { nombre: s.nombre, tipo: s.tipo, origen: s.origen, b64: toB64(s.bytes) };
+      sufijo = 'script_' + s.nombre.replace(/\.\w+$/, '');
+    }
+    if (accion === 'copiar'){
+      if (!archivoSel) throw new Error('Seleccione el archivo .zip / .rar a copiar.');
+      cfg.archivo = { nombre: archivoSel.name, tamano: archivoSel.size };
+      cfg.destino = val('destino'); cfg.subcarpetaFecha = $('subFecha').checked;
+      cfg.existe = val('existe'); cfg.verificarHash = $('hash').checked;
+      cfg.depurar = { auto: $('autoDep').checked, dias: Math.max(1, +$('autoDias').value || 30), simular: false };
+      sufijo = 'copiar_' + archivoSel.name.replace(/\.\w+$/, '');
+    }
+    if (accion === 'depurar'){
+      cfg.depurar = { auto: false, dias: Math.max(1, +$('depDias').value || 30), simular: $('simular').checked };
+      sufijo = cfg.depurar.simular ? 'depurar_simulacion' : 'depurar';
+    }
+    const stamp = new Date().toISOString().slice(0,16).replace(/[-:T]/g, '');
+    const nombre = safeName(`Ejecutar_${sufijo}_${stamp}.ps1`);
+    const plantilla = new TextDecoder().decode(Uint8Array.from(atob(EJECUTOR_B64), c => c.charCodeAt(0)));
+    const ps = plantilla.replace('__CONFIG_B64__', toB64(utf8(JSON.stringify(cfg)))).split('__NOMBRE_ARCHIVO__').join(nombre).replace(/\r?\n/g, '\r\n');
+    const blob = new Blob(['\ufeff' + ps], {type: 'text/plain;charset=utf-8'});
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = nombre; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    const cmd = `powershell -ExecutionPolicy Bypass -File .\\${nombre}`;
+    box.innerHTML = `<div class="alert ok"><b>Ejecutor generado</b> para ${lista.length} tiendas: <code>${esc(nombre)}</code>
+      <ol style="margin:8px 0 0 18px;padding:0">
+        ${accion === 'copiar' ? `<li>Póngalo en la misma carpeta que <code>${esc(archivoSel.name)}</code>.</li>` : '<li>Guárdelo en una carpeta de trabajo.</li>'}
+        <li>Abra PowerShell en esa carpeta y ejecute:</li></ol>
+      <div class="cmdbox"><code>${esc(cmd)}</code><button class="sec" onclick="navigator.clipboard.writeText('${cmd.replace(/\\/g,'\\\\')}');this.textContent='Copiado'">Copiar</button></div>
+      <div style="margin-top:6px">3. En la pestaña <b>Progreso</b>, pulse <i>Vigilar carpeta</i> y elija esa carpeta.</div></div>`;
+  } catch (err) { box.innerHTML = `<div class="alert err">${esc(err.message)}</div>`; }
+}
+
+/* ------------------------------------------------------------------ progreso */
+const FINALES = ['Completado','Omitido','No aplica','Falló','Sin conexión','Credenciales inválidas'];
+function badgeEstado(e){
+  const cls = {Completado:'b-ok','Falló':'b-err','Sin conexión':'b-vio','Credenciales inválidas':'b-vio',Omitido:'b-warn','No aplica':'b-warn',Pendiente:''}[e] ?? 'b-blue';
+  return `<span class="badge ${cls}">${esc(e)}</span>`;
+}
+function renderProgreso(){
+  if (!estado) return;
+  $('progEmpty').classList.add('hidden'); $('progUI').classList.remove('hidden');
+  const it = estado.items || [], m = estado.meta || {};
+  const fin = it.filter(x => FINALES.includes(x.estado)).length;
+  const pct = it.length ? Math.round(100 * fin / it.length) : 0;
+  $('progBar').style.width = pct + '%'; $('progPct').textContent = pct + '%';
+  $('progTitulo').textContent = `${m.accionTexto || m.accion || ''} · ${fin} de ${it.length} tiendas`;
+  const cuenta = {}; it.forEach(x => cuenta[x.estado] = (cuenta[x.estado] || 0) + 1);
+  const term = m.terminado || fin === it.length;
+  $('progSub').textContent = `${term ? 'Finalizado' : 'En curso'} · id ${m.runId || '-'} · equipo ${m.equipo || '-'} · actualizado ${(m.actualizado || '').replace('T',' ')}`;
+  $('progBadge').textContent = term ? 'Completado' : 'En curso'; $('progBadge').className = 'badge ' + (term ? 'b-ok' : 'b-blue');
+  const orden = ['Completado','Falló','Sin conexión','Credenciales inválidas','Omitido','No aplica'];
+  const otros = Object.keys(cuenta).filter(k => !orden.includes(k));
+  $('stats').innerHTML = [...orden.filter(k => cuenta[k]), ...otros].map(k =>
+    `<div class="stat ${filtroEstado===k?'on':''}" data-k="${esc(k)}"><b>${cuenta[k]}</b>${badgeEstado(k)}</div>`).join('');
+  $('stats').querySelectorAll('.stat').forEach(s => s.onclick = () => { filtroEstado = filtroEstado === s.dataset.k ? null : s.dataset.k; renderProgreso(); });
+  const abiertos = new Set([...document.querySelectorAll('#tbProg tr.det:not(.hidden)')].map(r => r.dataset.i));
+  $('tbProg').innerHTML = it.map((x, i) => (filtroEstado && x.estado !== filtroEstado) ? '' : `
+    <tr class="click" data-i="${i}"><td><b>${esc(x.codigo)}</b> ${esc(x.tienda.replace(/^\S+\s*-\s*/, ''))}<div class="small muted">${esc(x.marca)}</div></td>
+      <td class="ip">${esc(x.ip)}</td><td>${x.sistema === 'SIMPHONY' ? '<span class="badge b-vio">SIMPHONY</span>' : '<span class="badge b-blue">PIXEL</span>'}</td>
+      <td>${badgeEstado(x.estado)}${!FINALES.includes(x.estado) && x.progreso ? `<div class="mini"><div style="width:${x.progreso}%"></div></div>` : ''}</td>
+      <td class="small">${esc(x.credencial)}</td><td class="small">${esc(x.detalle)}</td></tr>
+    <tr class="det ${abiertos.has(String(i)) ? '' : 'hidden'}" data-i="${i}"><td colspan="6">
+      <div class="small muted">Inicio ${esc(x.inicio)} · Fin ${esc(x.fin)}</div>${x.salida ? `<pre class="out">${esc(x.salida)}</pre>` : '<div class="small muted">Sin salida registrada.</div>'}</td></tr>`).join('');
+  $('tbProg').querySelectorAll('tr.click').forEach(r => r.onclick = () => r.nextElementSibling.classList.toggle('hidden'));
+  $('btnXlsx').disabled = false;
+  $('btnReint').disabled = !(term && it.some(x => !['Completado','Omitido','No aplica'].includes(x.estado)));
+}
+
+async function leerEstado(){
+  try {
+    const fh = await dirHandle.getFileHandle('estado.json');
+    const data = JSON.parse(await (await fh.getFile()).text());
+    estado = data; renderProgreso();
+    $('vigInfo').innerHTML = `Vigilando <b>${esc(dirHandle.name)}</b>${data.meta?.terminado ? ' · ejecución finalizada' : ' · actualizando cada segundo'}`;
+    if (data.meta?.terminado) { clearInterval(vigTimer); vigTimer = null; $('btnVigilar').textContent = 'Vigilar carpeta del ejecutor (en vivo)'; }
+  } catch (e) {
+    if (e.name === 'NotFoundError') $('vigInfo').innerHTML = `Vigilando <b>${esc(dirHandle.name)}</b> · esperando que el ejecutor cree <code>estado.json</code>…`;
+    // si el archivo se está escribiendo, el JSON puede venir incompleto: se reintenta en el siguiente ciclo
+  }
+}
+
+/* ------------------------------------------------------------------ eventos */
+$('fXlsx').onchange = e => e.target.files[0] && cargarArchivo(e.target.files[0]);
+const drop = $('drop');
+drop.ondragover = e => { e.preventDefault(); drop.classList.add('over'); };
+drop.ondragleave = () => drop.classList.remove('over');
+drop.ondrop = e => { e.preventDefault(); drop.classList.remove('over'); const f = e.dataTransfer.files[0]; if (f) cargarArchivo(f); };
+$('btnLimpiar').onclick = () => { tiendas = []; sel = new Set(); $('fXlsx').value = ''; $('impAlert').innerHTML = ''; $('btnLimpiar').disabled = true;
+  $('impInfo').innerHTML = 'Una hoja por marca (BB, CW, PP…). Columnas <b>Tienda</b> e <b>IP</b>; opcionales <b>Status Final</b> y <b>Observaciones</b>.'; render(); };
+['fSimph','fInact','fBloq'].forEach(id => $(id).onchange = render);
+$('buscar').oninput = render;
+$('btnTodo').onclick = () => { visibles().filter(t => !elegible(t)).forEach(t => sel.add(t.id)); render(); };
+$('btnNada').onclick = () => { visibles().forEach(t => sel.delete(t.id)); render(); };
+$('chkAll').onchange = e => { visibles().filter(t => !elegible(t)).forEach(t => e.target.checked ? sel.add(t.id) : sel.delete(t.id)); render(); };
+document.querySelectorAll('input[name=accion],input[name=origen],input[name=destino]').forEach(r => r.onchange = syncAccion);
+$('subFecha').onchange = syncAccion;
+$('fScript').onchange = e => { scriptSel = e.target.files[0] || null; $('scriptInfo').innerHTML = scriptSel ? `<b>${esc(scriptSel.name)}</b> · ${scriptSel.size.toLocaleString('es')} bytes` : 'El script se incrusta en el ejecutor y se lanza en cada tienda.'; };
+$('fArchivo').onchange = e => { archivoSel = e.target.files[0] || null; $('archivoInfo').innerHTML = archivoSel ? `<b>${esc(archivoSel.name)}</b> · ${fmtMB(archivoSel.size)}. El ejecutor debe quedar en la <b>misma carpeta</b> que este archivo.` : ''; syncAccion(); };
+$('btnGenerar').onclick = () => generar();
+document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => {
+  document.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('on', x === b));
+  ['tTiendas','tProgreso'].forEach(id => $(id).classList.toggle('hidden', id !== b.dataset.tab));
+});
+$('btnVigilar').onclick = async () => {
+  if (!window.showDirectoryPicker) { $('vigInfo').innerHTML = '<span style="color:var(--err)">Este navegador no permite vigilar carpetas. Use Edge o Chrome, o cargue el archivo resultado_*.json al terminar.</span>'; return; }
+  if (vigTimer) { clearInterval(vigTimer); vigTimer = null; $('btnVigilar').textContent = 'Vigilar carpeta del ejecutor (en vivo)'; $('vigInfo').textContent = 'Vigilancia detenida.'; return; }
+  try { dirHandle = await window.showDirectoryPicker({mode:'read'}); } catch { return; }
+  $('btnVigilar').textContent = 'Detener vigilancia';
+  leerEstado(); vigTimer = setInterval(leerEstado, 1000);
+};
+$('fRes').onchange = async e => {
+  const f = e.target.files[0]; if (!f) return;
+  try { estado = JSON.parse(await f.text()); filtroEstado = null; renderProgreso(); $('vigInfo').innerHTML = `Resultado cargado: <b>${esc(f.name)}</b>`; }
+  catch { $('vigInfo').innerHTML = '<span style="color:var(--err)">El archivo no es un resultado válido.</span>'; }
+  e.target.value = '';
+};
+$('btnXlsx').onclick = () => {
+  if (!estado) return;
+  const rows = estado.items.map(x => ({ Marca: x.marca, Codigo: x.codigo, Tienda: x.tienda, IP: x.ip, Sistema: x.sistema, Estado: x.estado,
+    Credencial: x.credencial, Detalle: x.detalle, Inicio: x.inicio, Fin: x.fin, Salida: (x.salida || '').slice(0, 32000) }));
+  const ws = XLSX.utils.json_to_sheet(rows);
+  ws['!cols'] = [{wch:12},{wch:8},{wch:34},{wch:14},{wch:10},{wch:20},{wch:12},{wch:70},{wch:19},{wch:19},{wch:60}];
+  ws['!autofilter'] = { ref: ws['!ref'] };
+  const m = estado.meta || {};
+  const res = Object.entries(estado.items.reduce((a, x) => (a[x.estado] = (a[x.estado] || 0) + 1, a), {})).map(([Estado, Tiendas]) => ({Estado, Tiendas}));
+  const ws2 = XLSX.utils.json_to_sheet([{Estado:'Acción', Tiendas: m.accionTexto || m.accion}, {Estado:'Id ejecución', Tiendas: m.runId}, {Estado:'Inicio', Tiendas: m.inicio}, {Estado:'', Tiendas:''}, ...res]);
+  const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, 'Detalle'); XLSX.utils.book_append_sheet(wb, ws2, 'Resumen');
+  XLSX.writeFile(wb, `Informe_${m.runId || 'despliegue'}.xlsx`);
+};
+$('btnReint').onclick = () => {
+  const malas = estado.items.filter(x => !['Completado','Omitido','No aplica'].includes(x.estado));
+  const lista = malas.map(x => ({ marca: x.marca, codigo: x.codigo, tienda: x.tienda, ip: x.ip, sistema: x.sistema }));
+  if (!confirm(`Se generará un ejecutor con la acción y opciones configuradas ahora a la izquierda para ${lista.length} tiendas no exitosas. ¿Continuar?`)) return;
+  generar(lista);
+  document.querySelector('.tabs button[data-tab=tProgreso]').scrollIntoView();
+};
+syncAccion(); render();
+</script>
+</body>
+</html>

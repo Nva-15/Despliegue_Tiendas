@@ -1,0 +1,11 @@
+# Datos internos: nunca subir listados de tiendas ni resultados de ejecución
+*.xlsx
+*.xls
+*.xlsm
+*.csv
+estado.json
+resultado_*
+Ejecutar_*.ps1
+*.zip
+*.rar
+*.7z
