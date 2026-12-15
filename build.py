@@ -35,6 +35,11 @@ html = (html.replace('/*XLSX_LIB*/', lib, 1)
     b'title Agente Despliegue Tiendas\r\n'
     b'powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0Agente.ps1" %*\r\n'
     b'if errorlevel 1 pause\r\n')
+(root / 'Gestionar-Credenciales.cmd').write_bytes(
+    b'@echo off\r\n'
+    b'title Gestionar credenciales - Despliegue Tiendas\r\n'
+    b'powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0Agente.ps1" -CambiarCredenciales %*\r\n'
+    b'if errorlevel 1 pause\r\n')
 
-for f in ('index.html', 'Agente.ps1', 'Iniciar-Agente.cmd'):
+for f in ('index.html', 'Agente.ps1', 'Iniciar-Agente.cmd', 'Gestionar-Credenciales.cmd'):
     print(f, (root / f).stat().st_size, 'bytes')

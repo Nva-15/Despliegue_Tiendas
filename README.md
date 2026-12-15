@@ -20,8 +20,11 @@ recibe la orden de la web y la ejecuta en las tiendas marcadas.
 3. Copiar el **código de vinculación** que muestra el agente y pegarlo en la web (*Vincular*).
    Si el navegador pregunta por acceso a la red local, pulsar *Permitir*.
 
-Para cambiar las contraseñas guardadas:
-`powershell -ExecutionPolicy Bypass -File .\Agente.ps1 -CambiarCredenciales`
+### Varias credenciales
+El agente guarda una **lista** de credenciales y las prueba en orden hasta que una funcione.
+Útil cuando algunas tiendas tienen distinta contraseña de administrador.
+Para administrarlas: **Gestionar-Credenciales.cmd** (o `Iniciar-Agente.cmd -CambiarCredenciales`),
+menú para Agregar / Borrar / Terminar. Se guardan cifradas con DPAPI en `%LOCALAPPDATA%\DespliegueTiendas\cred`.
 
 ## Uso diario
 1. Abrir el agente (`Iniciar-Agente.cmd`) y la web.

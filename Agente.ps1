@@ -21,7 +21,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$Version = '2026.12.15.2050'
+$Version = '2026.12.15.2126'
 $Origenes = @('https://nva-15.github.io', 'null')     # 'null' = web abierta como archivo local (index.html)
 
 $Base = $env:LOCALAPPDATA
@@ -78,22 +78,82 @@ if (-not $Conf -or -not $Conf.token) {
 }
 $Token = $Conf.token
 
-# ---------------------------------------------------------------- credenciales (cifradas con DPAPI)
-$Creds = New-Object System.Collections.ArrayList
-$i = 0
-foreach ($u in @($Conf.usuarios)) {
-    $i++
-    $p = Join-Path $Dir ("credencial$i.xml")
-    $c = $null
-    if ((Test-Path $p) -and -not $CambiarCredenciales) { try { $c = Import-Clixml $p } catch { $c = $null } }
-    if (-not $c) {
-        Write-Host ("  Ingrese la contraseña de {0} (credencial {1}{2})." -f $u, $i, $(if ($i -eq 1) { ', preferida' } else { ', se usa si la 1 falla' })) -ForegroundColor Yellow
-        try { $c = Get-Credential -UserName $u -Message ("Credencial {0} para las tiendas" -f $i) } catch { $c = $null }
-        if ($c) { $c | Export-Clixml -Path $p; Write-Host '  Guardada cifrada para su usuario de Windows.' -ForegroundColor DarkGray }
+# ---------------------------------------------------------------- credenciales (lista, cifradas con DPAPI)
+# Cada credencial es un archivo Export-Clixml (usuario + contraseña cifrada para este usuario de Windows)
+# en la carpeta 'cred', con nombre NN_etiqueta.xml. Se prueban en orden de nombre, de la 01 en adelante.
+# Permite varias con el mismo usuario (p. ej. tiendas con distinta clave de administrador).
+$DirCred = Join-Path $Dir 'cred'
+if (-not (Test-Path $DirCred)) { New-Item -ItemType Directory -Path $DirCred -Force | Out-Null }
+
+function Get-Creds {
+    $lista = New-Object System.Collections.ArrayList
+    foreach ($f in @(Get-ChildItem -LiteralPath $DirCred -Filter '*.xml' -ErrorAction SilentlyContinue | Sort-Object Name)) {
+        try { [void]$lista.Add([pscustomobject]@{ archivo = $f.FullName; cred = (Import-Clixml $f.FullName) }) } catch {}
     }
-    if ($c) { [void]$Creds.Add($c) }
+    return $lista
 }
-if ($Creds.Count -eq 0) { Write-Host '  No hay credenciales. El agente no puede trabajar.' -ForegroundColor Red; Read-Host '  Enter para salir'; exit 1 }
+
+function Add-Cred([string]$usuario, $password) {
+    $existentes = @(Get-ChildItem -LiteralPath $DirCred -Filter '*.xml' -ErrorAction SilentlyContinue)
+    $n = ($existentes.Count + 1).ToString('00')
+    $etiqueta = ($usuario -replace '[^A-Za-z0-9]', '_')
+    $cred = New-Object System.Management.Automation.PSCredential($usuario, $password)
+    $cred | Export-Clixml -Path (Join-Path $DirCred "${n}_${etiqueta}.xml")
+}
+
+# Migración desde el formato anterior (credencial1.xml / credencial2.xml)
+if (@(Get-ChildItem -LiteralPath $DirCred -Filter '*.xml' -ErrorAction SilentlyContinue).Count -eq 0) {
+    $i = 0
+    foreach ($u in @($Conf.usuarios)) {
+        $i++; $viejo = Join-Path $Dir ("credencial$i.xml")
+        if (Test-Path $viejo) { try { $c = Import-Clixml $viejo; Add-Cred $c.UserName $c.Password; Remove-Item $viejo -Force } catch {} }
+    }
+}
+
+function Leer-Password([string]$msg) {
+    $s = Read-Host -AsSecureString ('  ' + $msg)
+    return $s
+}
+
+# Primera vez: pide administrador y caja
+if (@(Get-Creds).Count -eq 0 -and -not $CambiarCredenciales) {
+    Write-Titulo 'CONFIGURACIÓN DE CREDENCIALES (primera vez)'
+    Write-Host '  Se guardan cifradas para su usuario de Windows. No se guardan en la web.' -ForegroundColor DarkGray
+    foreach ($u in @('.\administrador', '.\caja')) {
+        Write-Host ("  Contraseña de {0} (Enter para omitir):" -f $u) -ForegroundColor Yellow
+        $pw = Leer-Password "$u : "
+        if ($pw.Length -gt 0) { Add-Cred $u $pw; Write-Host '  Guardada.' -ForegroundColor DarkGray }
+    }
+}
+
+# Menú para administrar la lista (Iniciar-Agente.cmd -CambiarCredenciales)
+if ($CambiarCredenciales) {
+    while ($true) {
+        Write-Titulo 'CREDENCIALES GUARDADAS'
+        $cs = Get-Creds
+        if ($cs.Count -eq 0) { Write-Host '  (ninguna)' -ForegroundColor DarkGray }
+        else { $k = 0; foreach ($c in $cs) { $k++; Write-Host ("   {0}. {1}" -f $k, $c.cred.UserName) } }
+        Write-Host ''
+        Write-Host '  [A] Agregar   [B] Borrar una   [T] Terminar y continuar' -ForegroundColor Cyan
+        $op = (Read-Host '  Opción').Trim().ToUpper()
+        if ($op -eq 'A') {
+            $u = (Read-Host '  Usuario (Enter = .\administrador)').Trim()
+            if (-not $u) { $u = '.\administrador' }
+            $pw = Leer-Password "Contraseña de $u : "
+            if ($pw.Length -gt 0) { Add-Cred $u $pw; Write-Host '  Agregada.' -ForegroundColor Green } else { Write-Host '  Sin contraseña: no se agregó.' -ForegroundColor DarkYellow }
+        } elseif ($op -eq 'B') {
+            $cs = Get-Creds
+            $num = Read-Host '  Número a borrar'
+            if ($num -match '^\d+$' -and [int]$num -ge 1 -and [int]$num -le $cs.Count) { Remove-Item -LiteralPath $cs[[int]$num - 1].archivo -Force; Write-Host '  Borrada.' -ForegroundColor Yellow }
+        } elseif ($op -eq 'T') { break }
+    }
+}
+
+$Creds = @(Get-Creds | ForEach-Object { $_.cred })
+if ($Creds.Count -eq 0) {
+    Write-Host '  No hay credenciales guardadas. Abra con  Iniciar-Agente.cmd -CambiarCredenciales  para agregarlas.' -ForegroundColor Red
+    Read-Host '  Enter para salir'; exit 1
+}
 
 # ---------------------------------------------------------------- utilidades nativas
 if (-not ('DT.Native' -as [type])) {
@@ -477,7 +537,7 @@ function Start-Trabajo($cfg) {
     $ctx.Accion = $cfg.accion; $ctx.RunId = $runId; $ctx.Fecha = (Get-Date).ToString('yyyy-MM-dd')
     $ctx.Timeout = [int]$cfg.timeoutSeg; $ctx.Metodo = $cfg.metodo; $ctx.Conservar = [bool]$cfg.conservar
     $ctx.DepurarDias = [int]$cfg.depurar.dias; $ctx.DepurarSimular = [bool]$cfg.depurar.simular; $ctx.DepurarAuto = [bool]$cfg.depurar.auto
-    $ctx.Creds = $Creds.ToArray(); $ctx.Cancelar = $false
+    $ctx.Creds = @($Creds); $ctx.Cancelar = $false
     $desc = $Acciones[$cfg.accion]
     if ($cfg.accion -eq 'script') {
         $ctx.ScriptNombre = $cfg.script.nombre; $ctx.ScriptTipo = $cfg.script.tipo
@@ -592,7 +652,7 @@ function Invoke-Peticion($hc) {
 
     switch ($ruta) {
         '/api/estado' {
-            Send-Json $hc 200 @{ ok = $true; version = $Version; equipo = $env:COMPUTERNAME; usuarios = @($Creds | ForEach-Object { $_.UserName }); ocupado = (Test-Ocupado); runId = $(if ($S.Meta) { $S.Meta.runId } else { $null }) }
+            Send-Json $hc 200 @{ ok = $true; version = $Version; equipo = $env:COMPUTERNAME; credenciales = $Creds.Count; usuarios = @($Creds | ForEach-Object { $_.UserName } | Select-Object -Unique); ocupado = (Test-Ocupado); runId = $(if ($S.Meta) { $S.Meta.runId } else { $null }) }
         }
         '/api/subir' {
             if (Test-Ocupado) { Send-Json $hc 409 @{ error = 'Hay una ejecución en curso' }; return }
