@@ -20,7 +20,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$Version = '2026.12.15.2030'
+$Version = '2026.12.15.2039'
 $Origenes = @('https://nva-15.github.io', 'null')     # 'null' = web abierta como archivo local (index.html)
 
 $Base = $env:LOCALAPPDATA
@@ -178,7 +178,12 @@ $Worker = {
             if ($codes -contains 1219) { Fin 'Falló' 'Ya hay una conexión a esta IP con otro usuario en este PC (net use). Ciérrela y reintente.'; return }
             if ($codes -contains 53 -or $codes -contains 64 -or $codes -contains 1231) { Fin 'Sin conexión' ('Ruta de red no accesible: ' + $msgs[-1]); return }
             $todasAuth = $true; foreach ($k in $codes) { if ($authCodes -notcontains $k) { $todasAuth = $false } }
-            if ($todasAuth) { Fin 'Credenciales inválidas' ('Ninguna credencial fue aceptada: ' + $msgs[-1]); return }
+            if ($todasAuth) {
+                if (@($codes | Where-Object { $_ -ne 5 }).Count -eq 0) {
+                    Fin 'Credenciales inválidas' 'Acceso denegado a D$ con todas las cuentas. No parece contraseña incorrecta: la cuenta no tiene permiso remoto de administrador en este equipo (cuenta deshabilitada, no es administrador o restricción UAC remota).'
+                } else { Fin 'Credenciales inválidas' ('Ninguna credencial fue aceptada (usuario o contraseña incorrectos): ' + $msgs[-1]) }
+                return
+            }
             Fin 'Falló' ('No se pudo conectar a D$: ' + $msgs[-1]); return
         }
 

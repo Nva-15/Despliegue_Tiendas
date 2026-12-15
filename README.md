@@ -39,6 +39,11 @@ Para cambiar las contraseñas guardadas:
 Códigos de salida de los scripts: `exit 0` Completado · `exit 2` No aplica · otro valor Falló.
 Escriba en el script mensajes como `Write-Output "Deteniendo servicio..."`: aparecen en el detalle mientras corre.
 
+## Scripts de ejemplo
+`scripts/Reiniciar_Servicios_Tiendas.ps1`: reinicia APILocalService, ASSA_Comanda y ASSA_Sovos con tiempo
+máximo por servicio (si un servicio no se detiene, fuerza el cierre de su proceso), sin preguntas y
+compatible con PowerShell 2.0+. Códigos: 0 OK, 1 error, 2 ningún servicio existe.
+
 ## Seguridad
 - El agente escucha solo en `localhost` (no accesible desde la red).
 - Solo acepta órdenes de `https://nva-15.github.io` y con el código de vinculación.
