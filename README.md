@@ -55,7 +55,13 @@ compatible con PowerShell 2.0+. Códigos: 0 OK, 1 error, 2 ningún servicio exis
 ## Requisitos en las tiendas
 Puerto 445 (SMB) y recurso `D$` accesibles. Para ejecutar scripts (método por defecto) se crea un
 servicio temporal por SMB (como PsExec): corre como SYSTEM y se borra al terminar.
-Alternativa: método WinRM (requiere WinRM habilitado y la IP en TrustedHosts).
+Métodos de ejecución (Opciones de ejecución → Método):
+- **Tarea programada** (recomendado con antivirus EDR): crea una tarea que corre el script localmente en la
+  tienda como SYSTEM, sin ventana. Al ser ejecución local, los EDR como SentinelOne la toleran mejor que el
+  servicio remoto. Igual lee de vuelta el log y el código de salida para la trazabilidad.
+- **Servicio temporal por SMB** (como PsExec): algunos EDR lo bloquean como actividad remota.
+- **WinRM**: requiere WinRM habilitado (puerto 5985) y la IP en TrustedHosts.
+En los tres, el script corre como SYSTEM y sin ventana en la tienda.
 
 ## Sin agente
 En *3. Ejecutar → Sin agente* se puede descargar un ejecutor `.ps1` autónomo y correrlo a mano.

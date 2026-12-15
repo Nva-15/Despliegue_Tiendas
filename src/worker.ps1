@@ -186,6 +186,27 @@ $Worker = {
                 }
                 function Remove-Svc($n) { if ($n) { $null = & sc.exe "\\$ip" delete $n 2>&1 } }
 
+                # --- Tarea programada: lanza el script localmente en la tienda (como SYSTEM), sin ventana.
+                #     Windows la ejecuta de forma local, no la ve como "ejecución desde una máquina remota".
+                function Get-UserRemoto {
+                    $c = $ctx.Creds[[int]($it.credencial -replace '\D', '') - 1]
+                    $u = $c.UserName
+                    if ($u.StartsWith('.\')) { $u = "$ip\" + $u.Substring(2) } elseif ($u -notmatch '\\|@') { $u = "$ip\$u" }
+                    $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($c.Password)
+                    try { $pw = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr) } finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
+                    return @{ u = $u; pw = $pw }
+                }
+                function New-TareaRemota([string]$tn, [string]$cmdLine) {
+                    $cr = Get-UserRemoto
+                    $o1 = & schtasks.exe /create /s $ip /u $cr.u /p $cr.pw /tn $tn /tr $cmdLine /sc ONCE /st 00:00 /ru SYSTEM /rl HIGHEST /f 2>&1
+                    if ($LASTEXITCODE -ne 0) { return @{ ok = $false; txt = (($o1 | Out-String).Trim() -replace '\s+', ' ') } }
+                    $o2 = & schtasks.exe /run /s $ip /u $cr.u /p $cr.pw /tn $tn 2>&1
+                    if ($LASTEXITCODE -ne 0) { return @{ ok = $false; txt = (($o2 | Out-String).Trim() -replace '\s+', ' ') } }
+                    return @{ ok = $true; txt = (($o2 | Out-String).Trim() -replace '\s+', ' ') }
+                }
+                function End-TareaRemota([string]$tn) { $cr = Get-UserRemoto; $null = & schtasks.exe /end /s $ip /u $cr.u /p $cr.pw /tn $tn 2>&1 }
+                function Remove-Tarea([string]$tn) { if ($tn) { $cr = Get-UserRemoto; $null = & schtasks.exe /delete /s $ip /u $cr.u /p $cr.pw /tn $tn /f 2>&1 } }
+
                 # Detiene en la tienda los procesos lanzados desde D:\Despliegues\_scripts (y sus hijos).
                 #   modo 'actual'   : solo los de esta ejecución
                 #   modo 'anterior' : los de ejecuciones anteriores que quedaron pegadas
@@ -258,7 +279,7 @@ try {
                 }
 
                 St 'Ejecutando' ("Iniciando $($ctx.ScriptNombre)")
-                $svc = $null; $job = $null; $arranque = ''
+                $svc = $null; $job = $null; $tarea = $null; $arranque = ''
                 if ($ctx.Metodo -eq 'winrm') {
                     if (-not (Test-Port $ip 5985 2500)) { Fin 'Sin conexión' 'Puerto 5985 (WinRM) cerrado. Use el método "Servicio temporal por SMB".'; return }
                     $c = $ctx.Creds[[int]($it.credencial -replace '\D', '') - 1]
@@ -268,6 +289,11 @@ try {
                     try {
                         $job = Invoke-Command -ComputerName $ip -Credential $pc -ScriptBlock { param($p) & cmd.exe /c $p } -ArgumentList $runLocal -AsJob -ErrorAction Stop
                     } catch { Fin 'Falló' ('WinRM: ' + $_.Exception.Message); return }
+                } elseif ($ctx.Metodo -eq 'tarea') {
+                    $tn = 'DespliegueTmp_' + ($ctx.RunId -replace '\W', '') + '_' + ($ip -replace '\.', '')
+                    $r = New-TareaRemota $tn ('cmd.exe /c ' + $runLocal)
+                    if (-not $r.ok) { Fin 'Falló' ('No se pudo crear la tarea programada en la tienda: ' + $r.txt); return }
+                    $tarea = $tn; $arranque = $r.txt
                 } else {
                     $r = Invoke-Remoto ('cmd.exe /c ' + $runLocal)
                     if (-not $r.ok) { Fin 'Falló' ('No se pudo crear el servicio temporal en la tienda: ' + $r.txt); return }
@@ -304,9 +330,10 @@ try {
                 if ($motivo -and $motivo -ne 'noinicio') {
                     St 'Ejecutando' 'Deteniendo el proceso en la tienda...'
                     if ($job) { Stop-Job $job -ErrorAction SilentlyContinue; $detenido = 'sesión WinRM cerrada' }
-                    else { $detenido = Stop-Remoto 'actual' }
+                    else { if ($tarea) { End-TareaRemota $tarea }; $detenido = Stop-Remoto 'actual' }
                 }
                 Remove-Svc $svc
+                Remove-Tarea $tarea
                 if ($job) { Remove-Job $job -Force -ErrorAction SilentlyContinue }
 
                 $salida = $previa
@@ -327,7 +354,8 @@ try {
                     Fin 'Cancelado' ("Cancelado por el usuario a los $seg s ($detenido). Última salida: $ultimas")
                 } elseif ($motivo -eq 'noinicio') {
                     Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
-                    Fin 'Falló' ("El script no arrancó en la tienda en 45 s (servicio temporal: $arranque). Pruebe el método WinRM o revise antivirus/permisos.")
+                    $via = if ($ctx.Metodo -eq 'tarea') { 'tarea programada' } elseif ($ctx.Metodo -eq 'winrm') { 'WinRM' } else { 'servicio temporal' }
+                    Fin 'Falló' ("El script no arranco en la tienda en 45 s ($via): $arranque. Puede ser el antivirus (EDR) que bloqueo la ejecucion. Pruebe otro metodo o pida una exclusion.")
                 } elseif ($motivo -eq 'winrm') {
                     Fin 'Falló' ("WinRM: $ultimas")
                 } else {

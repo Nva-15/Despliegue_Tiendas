@@ -170,14 +170,16 @@
       <div class="kv">
         <span>Método</span>
         <select id="metodo">
-          <option value="smb">Servicio temporal por SMB (recomendado)</option>
+          <option value="tarea">Tarea programada (recomendado con antivirus EDR)</option>
+          <option value="smb">Servicio temporal por SMB</option>
           <option value="winrm">WinRM (si está habilitado)</option>
         </select>
+        <div class="hint" id="metodoHint"></div>
         <span>Tiempo máximo</span>
         <span><input type="number" id="timeout" value="600" min="30" step="30"> segundos por tienda</span>
       </div>
       <div class="opt"><input type="checkbox" id="conservar"><label for="conservar">Conservar script y log en <code>D:\Despliegues\_scripts</code> (por defecto se borran al terminar)</label></div>
-      <div class="hint">Códigos de salida: <code>exit 0</code> = Completado, <code>exit 2</code> = No aplica, otro = Falló. Lo que imprima el script aparece en el detalle. Con el método SMB se ejecuta como SYSTEM.</div>
+      <div class="hint">Códigos de salida: <code>exit 0</code> = Completado, <code>exit 2</code> = No aplica, otro = Falló. Lo que imprima el script aparece en el detalle. El script corre como SYSTEM, sin ventana en la tienda, y su log y código de salida se leen de vuelta para la trazabilidad.</div>
     </div>
 
     <!-- COPIAR -->
@@ -773,6 +775,11 @@ $('btnRunCmd').onclick = () => ejecutar('runAlert');
 $('btnRunFile').onclick = () => ejecutar('runAlertF');
 $('txtCmd').onkeydown = e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); ejecutar('runAlert'); } };
 document.querySelectorAll('input[name=accion],input[name=origen],input[name=destino]').forEach(r => r.onchange = syncAccion);
+$('metodo').onchange = () => { const m = $('metodo').value;
+  $('metodoHint').innerHTML = m === 'tarea' ? 'Crea una tarea programada que corre el script localmente en la tienda (como SYSTEM). Es la que mejor convive con antivirus EDR como SentinelOne.'
+    : m === 'winrm' ? 'Usa PowerShell Remoting. Requiere WinRM habilitado (puerto 5985) en la tienda.'
+    : 'Crea un servicio temporal (como PsExec). Algunos antivirus EDR lo bloquean como actividad remota.'; };
+$('metodo').onchange();
 $('subFecha').onchange = syncAccion;
 $('fScript').onchange = e => { scriptSel = e.target.files[0] || null; $('scriptInfo').innerHTML = scriptSel ? `<b>${esc(scriptSel.name)}</b> · ${scriptSel.size.toLocaleString('es')} bytes` : 'El script se incrusta en el ejecutor y se lanza en cada tienda.'; };
 $('fArchivo').onchange = e => { archivoSel = e.target.files[0] || null; $('archivoInfo').innerHTML = archivoSel ? `<b>${esc(archivoSel.name)}</b> · ${fmtMB(archivoSel.size)}. El ejecutor debe quedar en la <b>misma carpeta</b> que este archivo.` : ''; syncAccion(); };
