@@ -53,10 +53,13 @@ function Log([string]$m) {
 }
 function Msg($err) { $e = $err.Exception; while ($e.InnerException) { $e = $e.InnerException }; return $e.Message }
 function Pid-Servicio([string]$n) { $w = Get-WmiObject Win32_Service -Filter ("Name='{0}'" -f $n) -ErrorAction SilentlyContinue; if ($w) { [int]$w.ProcessId } else { 0 } }
+# Un servicio que no existe en esta tienda (varía por marca) se OMITE, no cuenta como error.
+function Existe-Servicio([string]$n) { return [bool](Get-Service -Name $n -ErrorAction SilentlyContinue) }
 
 function Detener([string]$n) {
+    if (-not (Existe-Servicio $n)) { Log "[$n] NO EXISTE en esta tienda (se omite)."; return $true }
     $svc = New-Object System.ServiceProcess.ServiceController($n)
-    try { $svc.Refresh() } catch { Log "[$n] NO EXISTE (se omite)."; return $true }
+    try { $svc.Refresh() } catch {}
     if ($svc.Status -eq 'Stopped') { Log "[$n] Ya estaba DETENIDO."; return $true }
     Log "[$n] DETENIENDO..."
     try { if ($svc.Status -ne 'StopPending') { $svc.Stop() } } catch { Log "[$n] Aviso: $(Msg $_)" }
@@ -72,8 +75,9 @@ function Detener([string]$n) {
     }
 }
 function Iniciar([string]$n) {
+    if (-not (Existe-Servicio $n)) { Log "[$n] NO EXISTE en esta tienda (se omite)."; return }
     $svc = New-Object System.ServiceProcess.ServiceController($n)
-    try { $svc.Refresh() } catch { Log "[$n] NO EXISTE (se omite)."; return }
+    try { $svc.Refresh() } catch {}
     if ($svc.Status -eq 'Running') { Log "[$n] Ya estaba EN EJECUCION."; return }
     Log "[$n] INICIANDO..."
     try { if ($svc.Status -ne 'StartPending') { $svc.Start() }; $svc.WaitForStatus('Running', $Espera); Log "[$n] INICIADO." }
@@ -106,6 +110,7 @@ function Verificar {
     Start-Sleep -Seconds 4
     $fallos = 0
     foreach ($n in $svcList) {
+        if (-not (Existe-Servicio $n)) { continue }   # no instalado en esta tienda: no es fallo
         $svc = New-Object System.ServiceProcess.ServiceController($n)
         try { $svc.Refresh() } catch { continue }
         if ($svc.Status -eq 'Running') { Log "[$n] OK - EN EJECUCION" } else { Log "[$n] FALLO - Estado: $($svc.Status)"; $fallos++ }
@@ -230,6 +235,11 @@ try {
 $hijos = @(Get-ChildItem -LiteralPath $Extract -Force)
 if ($hijos.Count -eq 1 -and $hijos[0].PSIsContainer) { $Origen = $hijos[0].FullName } else { $Origen = $Extract }
 Log "Origen a copiar: $Origen"
+# Diagnóstico: qué hay en la raíz del paquete (ayuda a ver si trae una carpeta de más)
+$raizItems = @(Get-ChildItem -LiteralPath $Origen -Force)
+$carp = @($raizItems | Where-Object { $_.PSIsContainer }).Count
+$arch = @($raizItems | Where-Object { -not $_.PSIsContainer }).Count
+Log ("Contenido en la raiz del paquete: {0} carpeta(s), {1} archivo(s) -> {2}" -f $carp, $arch, (($raizItems | Select-Object -First 12 | ForEach-Object { $_.Name }) -join ', '))
 
 # ---------- 3. detener servicios y aplicaciones ----------
 Detener-Todo

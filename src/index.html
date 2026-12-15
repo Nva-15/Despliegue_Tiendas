@@ -799,6 +799,13 @@ function badgeEstado(e){
   const cls = {Completado:'b-ok','Falló':'b-err','Sin conexión':'b-vio','Credenciales inválidas':'b-vio',Omitido:'b-warn','No aplica':'b-warn',Pendiente:''}[e] ?? 'b-blue';
   return `<span class="badge ${cls}">${esc(e)}</span>`;
 }
+function selText(pre){ const r = document.createRange(); r.selectNodeContents(pre); const s = getSelection(); s.removeAllRanges(); s.addRange(r); }
+function copiarPre(btn){
+  const pre = btn.closest('td').querySelector('pre.out'); if (!pre) return;
+  const done = () => { btn.textContent = '✓ Copiado'; setTimeout(() => btn.textContent = '📋 Copiar salida', 1500); };
+  if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(pre.textContent).then(done).catch(() => selText(pre));
+  else selText(pre);
+}
 function renderProgreso(){
   if (!estado) return;
   $('progEmpty').classList.add('hidden'); $('progUI').classList.remove('hidden');
@@ -826,7 +833,7 @@ function renderProgreso(){
       <td>${badgeEstado(x.estado)}${!FINALES.includes(x.estado) && x.progreso ? `<div class="mini"><div style="width:${x.progreso}%"></div></div>` : ''}</td>
       <td class="small">${esc(x.credencial)}</td><td class="small">${esc(x.detalle)}</td></tr>
     <tr class="det ${abiertos.has(String(i)) || (x.estado === 'Ejecutando' && x.salida) ? '' : 'hidden'}" data-i="${i}"><td colspan="6">
-      <div class="small muted">Inicio ${esc(x.inicio)} · Fin ${esc(x.fin)}</div>${x.salida ? `<pre class="out">${esc(x.salida)}</pre>` : '<div class="small muted">Sin salida registrada.</div>'}</td></tr>`).join('');
+      <div class="row" style="justify-content:space-between"><div class="small muted">Inicio ${esc(x.inicio)} · Fin ${esc(x.fin)}</div>${x.salida ? `<button class="sec" style="padding:3px 9px;font-size:12px" onclick="copiarPre(this)">📋 Copiar salida</button>` : ''}</div>${x.salida ? `<pre class="out">${esc(x.salida)}</pre>` : '<div class="small muted">Sin salida registrada.</div>'}</td></tr>`).join('');
   $('tbProg').querySelectorAll('tr.click').forEach(r => r.onclick = () => r.nextElementSibling.classList.toggle('hidden'));
   $('btnXlsx').disabled = false;
   $('btnReint').disabled = !(term && it.some(x => !['Completado','Omitido','No aplica'].includes(x.estado)));
