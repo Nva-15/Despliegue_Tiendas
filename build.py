@@ -21,10 +21,14 @@ def ps(nombre):
 # ejecutor .ps1 (se incrusta en la web)
 ejecutor = ps('ejecutor.ps1').encode('utf-8')
 
+# script de despliegue de componentes (se incrusta en la web para el "despliegue automático")
+deploy = b'\xef\xbb\xbf' + (root / 'scripts/Desplegar_PixelPOS.ps1').read_text(encoding='utf-8').replace('\r\n', '\n').replace('\n', '\r\n').encode('utf-8')
+
 html = (src / 'index.html').read_text(encoding='utf-8')
 lib = (root / 'vendor/xlsx.full.min.js').read_text(encoding='utf-8').replace('</script', '<\\/script')
 html = (html.replace('/*XLSX_LIB*/', lib, 1)
             .replace('/*EJECUTOR_B64*/', base64.b64encode(ejecutor).decode(), 1)
+            .replace('/*DEPLOY_B64*/', base64.b64encode(deploy).decode(), 1)
             .replace('__VERSION__', version))
 (root / 'index.html').write_text(html, encoding='utf-8')
 

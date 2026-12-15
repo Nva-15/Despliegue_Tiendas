@@ -166,7 +166,7 @@ public static extern bool GetDiskFreeSpaceEx(string lpDirectoryName, out ulong l
 #__WORKER__
 
 # ---------------------------------------------------------------- estado del trabajo en curso
-$Acciones = @{ script = 'Ejecutar script'; copiar = 'Copiar archivo'; depurar = 'Depurar D:\Despliegues' }
+$Acciones = @{ script = 'Ejecutar script'; copiar = 'Copiar archivo'; depurar = 'Depurar D:\Despliegues'; desplegar = 'Desplegar componentes' }
 $S = @{ Items = $null; Ctx = $null; Pool = $null; Jobs = $null; Meta = $null; Guardado = $true; Hechos = 0 }
 $Colores = @{ 'Completado' = 'Green'; 'Omitido' = 'DarkYellow'; 'No aplica' = 'DarkYellow'; 'Falló' = 'Red'; 'Sin conexión' = 'Magenta'; 'Credenciales inválidas' = 'Magenta'; 'Cancelado' = 'DarkGray' }
 
@@ -200,16 +200,41 @@ function Start-Trabajo($cfg) {
         $ctx.ScriptBytes = [Convert]::FromBase64String($cfg.script.b64)
         $desc += ': ' + $cfg.script.nombre
     } elseif ($cfg.accion -eq 'copiar') {
-        $local = Join-Path $DirArch ([IO.Path]::GetFileName($cfg.archivo.nombre))
-        if (-not (Test-Path -LiteralPath $local)) { throw "El archivo '$($cfg.archivo.nombre)' no se subió al agente." }
-        $fi = Get-Item -LiteralPath $local
-        if ($fi.Length -ne [int64]$cfg.archivo.tamano) { throw "El archivo recibido está incompleto ($($fi.Length) de $($cfg.archivo.tamano) bytes)." }
-        $ctx.Local = $fi.FullName; $ctx.FileName = $fi.Name; $ctx.FileSize = [int64]$fi.Length; $ctx.Existe = $cfg.existe
-        $ctx.DestRel = $(if ($cfg.destino -eq 'raiz') { '' } else { '\Despliegues' })
-        if ($cfg.subcarpetaFecha) { $ctx.DestRel += '\' + $ctx.Fecha }
-        $ctx.Hash = $null
-        if ($cfg.verificarHash) { $ctx.Hash = (Get-FileHash -LiteralPath $fi.FullName -Algorithm SHA256).Hash }
-        $desc += ': ' + $fi.Name + ' -> D:' + $ctx.DestRel
+        $ctx.Existe = $cfg.existe
+        $ctx.DestRel = $(switch ($cfg.destino) { 'raiz' { '' } 'imagenes' { '\PixelPos\Imagen_Talones' } default { '\Despliegues' } })
+        if ($cfg.subcarpetaFecha -and $cfg.destino -ne 'imagenes') { $ctx.DestRel += '\' + $ctx.Fecha }
+        $arr = if ($cfg.archivos) { @($cfg.archivos) } elseif ($cfg.archivo) { @($cfg.archivo) } else { @() }
+        if ($arr.Count -eq 0) { throw 'No se indicó ningún archivo a copiar.' }
+        $lista = New-Object System.Collections.ArrayList
+        foreach ($a in $arr) {
+            $local = Join-Path $DirArch ([IO.Path]::GetFileName($a.nombre))
+            if (-not (Test-Path -LiteralPath $local)) { throw "El archivo '$($a.nombre)' no se subió al agente." }
+            $fi = Get-Item -LiteralPath $local
+            if ($fi.Length -ne [int64]$a.tamano) { throw "El archivo '$($a.nombre)' se recibió incompleto ($($fi.Length) de $($a.tamano) bytes)." }
+            $h = $null
+            if ($cfg.verificarHash) { $h = (Get-FileHash -LiteralPath $fi.FullName -Algorithm SHA256).Hash }
+            [void]$lista.Add(@{ Local = $fi.FullName; FileName = $fi.Name; FileSize = [int64]$fi.Length; Hash = $h })
+        }
+        $ctx.Archivos = @($lista)
+        $desc += ': ' + (($lista | ForEach-Object { $_.FileName }) -join ', ') + ' -> D:' + $ctx.DestRel
+    } elseif ($cfg.accion -eq 'desplegar') {
+        $ctx.Modo = [string]$cfg.modo; $ctx.Rollback = [bool]$cfg.rollback
+        $ctx.DeployBytes = [Convert]::FromBase64String($cfg.scriptDespliegue.b64)
+        $ctx.DeployNombre = $cfg.scriptDespliegue.nombre
+        if ($ctx.Rollback) {
+            $desc = 'Revertir último despliegue'
+        } else {
+            $a = $cfg.archivo
+            $local = Join-Path $DirArch ([IO.Path]::GetFileName($a.nombre))
+            if (-not (Test-Path -LiteralPath $local)) { throw "El .zip '$($a.nombre)' no se subió al agente." }
+            $fi = Get-Item -LiteralPath $local
+            if ($fi.Length -ne [int64]$a.tamano) { throw "El .zip se recibió incompleto ($($fi.Length) de $($a.tamano) bytes)." }
+            $ctx.Local = $fi.FullName; $ctx.FileName = $fi.Name; $ctx.FileSize = [int64]$fi.Length; $ctx.Existe = 'sobrescribir'
+            $ctx.DestRel = '\Despliegues\' + $ctx.Fecha
+            $ctx.Hash = $null
+            if ($cfg.verificarHash) { $ctx.Hash = (Get-FileHash -LiteralPath $fi.FullName -Algorithm SHA256).Hash }
+            $desc += ($(if ($ctx.Modo -eq 'solo') { ' (solo copiar el .zip): ' } else { ' (copiar y ejecutar): ' })) + $fi.Name
+        }
     } elseif ($cfg.accion -eq 'depurar') {
         $desc += " (> $($ctx.DepurarDias) días" + $(if ($ctx.DepurarSimular) { ', simulación)' } else { ')' })
     } else { throw "Acción desconocida: $($cfg.accion)" }
@@ -295,7 +320,7 @@ function Invoke-Peticion($hc) {
         if ($Origenes -notcontains $origin) { Send-Json $hc 403 @{ error = "Origen no autorizado: $origin" }; return }
         $res.AddHeader('Access-Control-Allow-Origin', $origin)
         $res.AddHeader('Vary', 'Origin')
-        $res.AddHeader('Access-Control-Allow-Headers', 'Content-Type, X-Token, X-Nombre')
+        $res.AddHeader('Access-Control-Allow-Headers', 'Content-Type, X-Token, X-Nombre, X-Reset')
         $res.AddHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
         $res.AddHeader('Access-Control-Allow-Private-Network', 'true')
         $res.AddHeader('Access-Control-Max-Age', '600')
@@ -314,7 +339,8 @@ function Invoke-Peticion($hc) {
             if (Test-Ocupado) { Send-Json $hc 409 @{ error = 'Hay una ejecución en curso' }; return }
             $nombre = [IO.Path]::GetFileName([uri]::UnescapeDataString([string]$req.Headers['X-Nombre']))
             if (-not $nombre) { Send-Json $hc 400 @{ error = 'Falta el nombre del archivo' }; return }
-            Get-ChildItem -LiteralPath $DirArch -File | Remove-Item -Force -ErrorAction SilentlyContinue   # solo se guarda el último
+            # X-Reset: '0' = agregar a los ya recibidos (varios archivos); otro valor o ausente = empezar de cero
+            if ([string]$req.Headers['X-Reset'] -ne '0') { Get-ChildItem -LiteralPath $DirArch -File | Remove-Item -Force -ErrorAction SilentlyContinue }
             $dest = Join-Path $DirArch $nombre
             Write-Host ("  Recibiendo archivo {0}..." -f $nombre) -ForegroundColor DarkGray
             $fs = [IO.File]::Open($dest, 'Create', 'Write', 'None')

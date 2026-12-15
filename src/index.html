@@ -41,6 +41,11 @@
   .seg input{display:none}
   .seg label:has(input:checked){background:var(--blue);color:#fff}
   .seg2{grid-template-columns:repeat(2,1fr)}
+  .seg.seg-acc{grid-template-columns:repeat(2,1fr);gap:7px;border:0;overflow:visible}
+  .seg.seg-acc label{border:1px solid #b9cdee;border-radius:8px}
+  .subpanel{border:1px solid var(--line);background:#fff;border-radius:8px;padding:11px;margin-top:12px}
+  .subpanel.warn{border-color:#f1b8b4}
+  .subpanel h3{margin-top:0}
   .panel{border:1px solid var(--line);background:#fafbfd;border-radius:8px;padding:11px;margin-top:10px}
   .console{width:100%;min-height:120px;background:#0f1b2d;color:#d7f7d0;border:0;border-radius:7px;padding:10px;font:12.5px/1.45 Consolas,"Cascadia Mono",monospace;resize:vertical}
   .console::placeholder{color:#6f8aa8}
@@ -138,10 +143,38 @@
 
   <div class="card">
     <h2><span class="n">2</span>Acción a realizar</h2>
-    <div class="seg" id="segAccion">
-      <label><input type="radio" name="accion" value="script" checked>Ejecutar</label>
-      <label><input type="radio" name="accion" value="copiar">Copiar archivo</label>
-      <label><input type="radio" name="accion" value="depurar">Depurar</label>
+    <div class="seg seg-acc" id="segAccion">
+      <label><input type="radio" name="accion" value="desplegar" checked>🚀 Desplegar componentes</label>
+      <label><input type="radio" name="accion" value="script">▶ Ejecutar script/comando</label>
+      <label><input type="radio" name="accion" value="copiar">📁 Copiar archivo(s)</label>
+      <label><input type="radio" name="accion" value="depurar">🧹 Depurar</label>
+    </div>
+
+    <!-- DESPLEGAR COMPONENTES -->
+    <div class="panel" id="pDesplegar">
+      <h3 style="margin-top:0">Componentes a desplegar (.zip)</h3>
+      <input type="file" id="fZip" accept=".zip">
+      <div class="hint" id="zipInfo">Se copia a <code id="zipRuta"></code> y se fusiona en <code>D:\PixelPos</code>: reemplaza los archivos del mismo nombre, agrega los nuevos y <b>nunca borra</b> los demás.</div>
+      <h3>¿Qué hacer en la tienda?</h3>
+      <div class="seg seg2">
+        <label><input type="radio" name="modo" value="auto" checked>Copiar y ejecutar</label>
+        <label><input type="radio" name="modo" value="solo">Solo copiar el .zip</label>
+      </div>
+      <div class="hint" id="modoHint"></div>
+      <div class="opt" style="margin-top:8px"><input type="checkbox" id="depDesp" checked><label for="depDesp">Después de copiar, depurar en <code>D:\Despliegues</code> lo que tenga más de <input type="number" id="depDespDias" value="30" min="1"> días</label></div>
+      <details class="alt" id="scriptDespDet">
+        <summary>Script de despliegue: <b>Desplegar_PixelPOS.ps1</b> (incluido) — clic para usar otro</summary>
+        <div class="hint" style="margin-top:8px">El incluido detiene servicios y apps, <b>respalda</b>, fusiona en <code>D:\PixelPos</code> y reinicia servicios. Puede reemplazarlo por uno propio:</div>
+        <input type="file" id="fScriptDesp" accept=".ps1,.bat" style="margin-top:6px">
+        <div class="hint" id="scriptDespInfo"></div>
+      </details>
+      <div class="subpanel warn">
+        <h3 style="color:var(--err)">↩ Revertir último despliegue</h3>
+        <div class="hint">Regresa cada tienda al estado <b>anterior</b> al último despliegue usando el respaldo que guardó el script: detiene servicios/apps, restaura los archivos reemplazados, quita los agregados y reinicia servicios.</div>
+        <button class="danger" id="btnRevertir" style="margin-top:8px;padding:7px 12px;font-size:13px">↩ Revertir en <span class="selN">0</span> tiendas</button>
+        <div id="revAlert"></div>
+      </div>
+      <div class="alert info" style="margin-top:10px">Las aplicaciones las <b>reabre la tienda a mano</b> (el script solo reinicia servicios): <b>impPixel</b> en todas, y además <b>ImpresionEtiqueta</b> en Papa Johns (tiendas <code>PJ…</code> o IP <code>10.89.x.x</code>).</div>
     </div>
 
     <!-- EJECUTAR -->
@@ -166,6 +199,38 @@
         <div class="hint">Atajo: <b>Ctrl + Enter</b>. Se ejecuta en las tiendas marcadas a través del agente.</div>
         <div id="runAlert"></div>
       </div>
+    </div>
+
+    <!-- COPIAR -->
+    <div class="panel hidden" id="pCopiar">
+      <input type="file" id="fArchivo" multiple>
+      <div class="hint" id="archivoInfo">Puede seleccionar <b>uno o varios</b> archivos. Sin agente, el ejecutor .ps1 debe quedar en la <b>misma carpeta</b> que ellos.</div>
+      <h3>Destino en la tienda</h3>
+      <div class="opt"><input type="radio" name="destino" id="dDesp" value="despliegues" checked><label for="dDesp"><code>D:\Despliegues</code> (recomendado; se crea si no existe)</label></div>
+      <div class="opt"><input type="radio" name="destino" id="dImg" value="imagenes"><label for="dImg"><code>D:\PixelPos\Imagen_Talones</code> (imágenes de talones; se crea si no existe)</label></div>
+      <div class="opt"><input type="radio" name="destino" id="dRaiz" value="raiz"><label for="dRaiz"><code>D:\</code> raíz del disco</label></div>
+      <div class="opt" id="rowSubFecha"><input type="checkbox" id="subFecha" checked><label for="subFecha">Crear subcarpeta con la fecha → <code id="rutaEj"></code></label></div>
+      <h3>Si el archivo ya existe</h3>
+      <div class="row">
+        <label><input type="radio" name="existe" value="sobrescribir" checked> Sobrescribir</label>
+        <label><input type="radio" name="existe" value="omitir"> Omitir</label>
+      </div>
+      <div class="opt" style="margin-top:8px"><input type="checkbox" id="hash"><label for="hash">Verificar hash SHA256 (más lento: vuelve a leer el archivo en cada tienda)</label></div>
+      <div id="rowAutoDep">
+        <div class="opt"><input type="checkbox" id="autoDep" checked><label for="autoDep">Después de copiar, depurar en <code>D:\Despliegues</code> lo que tenga más de <input type="number" id="autoDias" value="30" min="1"> días</label></div>
+        <div class="hint">La depuración nunca toca la raíz de D:\ ni otras carpetas, solo el contenido de <code>D:\Despliegues</code>.</div>
+      </div>
+    </div>
+
+    <!-- DEPURAR -->
+    <div class="panel hidden" id="pDepurar">
+      <div class="opt"><span>Borrar en <code>D:\Despliegues</code> lo que tenga más de <input type="number" id="depDias" value="30" min="1"> días</span></div>
+      <div class="opt"><input type="checkbox" id="simular" checked><label for="simular"><b>Solo simular</b>: muestra qué se borraría y cuánto espacio se libera, sin borrar nada</label></div>
+      <div class="hint">La antigüedad se toma del nombre de la subcarpeta (<code>2026-12-15</code>) o de la fecha de modificación. Solo se borra dentro de <code>D:\Despliegues</code>.</div>
+    </div>
+
+    <!-- OPCIONES DE EJECUCIÓN (compartidas: Desplegar y Ejecutar) -->
+    <div id="optEjec">
       <h3>Opciones de ejecución</h3>
       <div class="kv">
         <span>Método</span>
@@ -179,32 +244,7 @@
         <span><input type="number" id="timeout" value="600" min="30" step="30"> segundos por tienda</span>
       </div>
       <div class="opt"><input type="checkbox" id="conservar"><label for="conservar">Conservar script y log en <code>D:\Despliegues\_scripts</code> (por defecto se borran al terminar)</label></div>
-      <div class="hint">Códigos de salida: <code>exit 0</code> = Completado, <code>exit 2</code> = No aplica, otro = Falló. Lo que imprima el script aparece en el detalle. El script corre como SYSTEM, sin ventana en la tienda, y su log y código de salida se leen de vuelta para la trazabilidad.</div>
-    </div>
-
-    <!-- COPIAR -->
-    <div class="panel hidden" id="pCopiar">
-      <input type="file" id="fArchivo" accept=".zip,.rar,.7z">
-      <div class="hint" id="archivoInfo">Solo se lee el nombre y tamaño. El ejecutor debe quedar en la <b>misma carpeta</b> que este archivo.</div>
-      <h3>Destino en la tienda</h3>
-      <div class="opt"><input type="radio" name="destino" id="dDesp" value="despliegues" checked><label for="dDesp"><code>D:\Despliegues</code> (recomendado; se crea si no existe)</label></div>
-      <div class="opt"><input type="radio" name="destino" id="dRaiz" value="raiz"><label for="dRaiz"><code>D:\</code> raíz del disco</label></div>
-      <div class="opt"><input type="checkbox" id="subFecha" checked><label for="subFecha">Crear subcarpeta con la fecha → <code id="rutaEj"></code></label></div>
-      <h3>Si el archivo ya existe</h3>
-      <div class="row">
-        <label><input type="radio" name="existe" value="sobrescribir" checked> Sobrescribir</label>
-        <label><input type="radio" name="existe" value="omitir"> Omitir</label>
-      </div>
-      <div class="opt" style="margin-top:8px"><input type="checkbox" id="hash"><label for="hash">Verificar hash SHA256 (más lento: vuelve a leer el archivo en cada tienda)</label></div>
-      <div class="opt"><input type="checkbox" id="autoDep" checked><label for="autoDep">Después de copiar, depurar en <code>D:\Despliegues</code> lo que tenga más de <input type="number" id="autoDias" value="30" min="1"> días</label></div>
-      <div class="hint">La depuración nunca toca la raíz de D:\ ni otras carpetas, solo el contenido de <code>D:\Despliegues</code>.</div>
-    </div>
-
-    <!-- DEPURAR -->
-    <div class="panel hidden" id="pDepurar">
-      <div class="opt"><span>Borrar en <code>D:\Despliegues</code> lo que tenga más de <input type="number" id="depDias" value="30" min="1"> días</span></div>
-      <div class="opt"><input type="checkbox" id="simular" checked><label for="simular"><b>Solo simular</b>: muestra qué se borraría y cuánto espacio se libera, sin borrar nada</label></div>
-      <div class="hint">La antigüedad se toma del nombre de la subcarpeta (<code>2026-12-15</code>) o de la fecha de modificación. Solo se borra dentro de <code>D:\Despliegues</code>.</div>
+      <div class="hint" id="optEjecHint">El script corre como SYSTEM, sin ventana en la tienda; su log y código de salida se leen de vuelta para la trazabilidad.</div>
     </div>
   </div>
 
@@ -214,7 +254,7 @@
       <span>En paralelo</span><span><input type="number" id="paralelo" value="5" min="1" max="30"> tiendas a la vez</span>
     </div>
     <div class="hint" id="credHint">Credenciales: las guardadas en el agente. Primero <code>.\administrador</code>; si falla, <code>.\caja</code>.</div>
-    <button class="big run" id="btnEjecutar">▶ Ejecutar en <span class="selN">0</span> tiendas</button>
+    <button class="big run" id="btnEjecutar">▶ <span id="btnEjecVerbo">Desplegar</span> en <span class="selN">0</span> tiendas</button>
     <div id="genAlert"></div>
     <details class="alt">
       <summary>Sin agente: descargar ejecutor .ps1 para correrlo a mano</summary>
@@ -298,6 +338,7 @@
 <script>/*XLSX_LIB*/</script>
 <script>
 const EJECUTOR_B64 = "/*EJECUTOR_B64*/";
+const DEPLOY_B64 = "/*DEPLOY_B64*/";   // script Desplegar_PixelPOS.ps1 incluido
 const MARCAS = {BB:'Bembos',CW:'China Wok',DB:'Don Belisario',PP:'Popeyes',DD:"Dunkin'",PJ:'Papa Johns'};
 const RX_SIMPH = /s[iy]m(ph|p|f)on[iy]/i;
 const RX_INACT = /apagad|cerrad|cerr[oó]\b|remodel|no existe|a[uú]n no apert/i;
@@ -309,7 +350,7 @@ const norm = s => String(s ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g,''
 
 let tiendas = [];           // {id,marca,codigo,tienda,ip,sistema,status,obs,inactiva,bloqueada,dup}
 let sel = new Set();
-let archivoSel = null, scriptSel = null;
+let copiaFiles = [], zipSel = null, scriptSel = null, scriptDespSel = null;
 let estado = null, dirHandle = null, vigTimer = null, filtroEstado = null;
 let vista = 'todas', pagT = 1, pagP = 1, tamPag = 20;   // vista: 'todas' | 'sel' | nombre de marca
 
@@ -490,14 +531,28 @@ function updCount(){
 const val = name => document.querySelector(`input[name="${name}"]:checked`).value;
 function syncAccion(){
   const a = val('accion');
+  $('pDesplegar').classList.toggle('hidden', a !== 'desplegar');
   $('pScript').classList.toggle('hidden', a !== 'script');
   $('pCopiar').classList.toggle('hidden', a !== 'copiar');
   $('pDepurar').classList.toggle('hidden', a !== 'depurar');
+  $('optEjec').classList.toggle('hidden', a !== 'script' && a !== 'desplegar');
   const o = val('origen');
   $('oArchivo').classList.toggle('hidden', o !== 'archivo'); $('oConsola').classList.toggle('hidden', o !== 'consola');
   const hoy = new Date().toISOString().slice(0,10);
-  const base = val('destino') === 'raiz' ? 'D:\\' : 'D:\\Despliegues\\';
-  $('rutaEj').textContent = base + ($('subFecha').checked ? hoy + '\\' : '') + (archivoSel ? archivoSel.name : 'archivo.zip');
+  // COPIAR: ruta de ejemplo y ocultar fecha/depuración para Imagen_Talones
+  const dest = val('destino'), esImg = dest === 'imagenes';
+  $('rowSubFecha').classList.toggle('hidden', esImg);
+  $('rowAutoDep').classList.toggle('hidden', esImg);
+  const baseC = dest === 'raiz' ? 'D:\\' : esImg ? 'D:\\PixelPos\\Imagen_Talones\\' : 'D:\\Despliegues\\';
+  const ej = copiaFiles.length === 1 ? copiaFiles[0].name : (copiaFiles.length ? copiaFiles.length + ' archivos' : 'archivo');
+  $('rutaEj').textContent = baseC + ($('subFecha').checked && !esImg ? hoy + '\\' : '') + ej;
+  // DESPLEGAR: ruta del zip y ayuda del modo
+  if ($('zipRuta')) $('zipRuta').textContent = 'D:\\Despliegues\\' + hoy + '\\' + (zipSel ? zipSel.name : 'componentes.zip');
+  $('modoHint').innerHTML = val('modo') === 'solo'
+    ? 'Solo deja el .zip en la tienda (listo para desplegar después). No detiene servicios ni fusiona.'
+    : 'Copia el .zip y luego, en la tienda: detiene servicios/apps, respalda, fusiona en <code>D:\\PixelPos</code> y reinicia servicios.';
+  const verbo = {desplegar:'Desplegar', script:'Ejecutar', copiar:'Copiar', depurar:'Depurar'}[a] || 'Ejecutar';
+  if ($('btnEjecVerbo')) $('btnEjecVerbo').textContent = verbo;
 }
 
 const fmtMB = b => (b / 1048576).toLocaleString('es', {maximumFractionDigits:1}) + ' MB';
@@ -526,8 +581,21 @@ async function prepararScript(){
   return { nombre: safeName(scriptSel.name), tipo: ps1 ? 'ps1' : 'bat', origen: 'archivo', bytes };
 }
 
+async function deployScriptObj(){
+  if (scriptDespSel){
+    let bytes = new Uint8Array(await scriptDespSel.arrayBuffer());
+    const ps1 = /\.ps1$/i.test(scriptDespSel.name);
+    if (ps1 && !(bytes[0] === 0xEF && bytes[1] === 0xBB) && !(bytes[0] === 0xFF)){
+      try { new TextDecoder('utf-8', {fatal:true}).decode(bytes); if (bytes.some(b => b > 127)) bytes = new Uint8Array([0xEF,0xBB,0xBF, ...bytes]); } catch {}
+    }
+    return { nombre: safeName(scriptDespSel.name), tipo: ps1 ? 'ps1' : 'bat', b64: toB64(bytes) };
+  }
+  return { nombre: 'Desplegar_PixelPOS.ps1', tipo: 'ps1', b64: DEPLOY_B64 };   // incluido en la web
+}
+
 const ALERTAS = ['genAlert','genAlertPs','runAlert','runAlertF'];
-async function buildCfg(lista){
+async function buildCfg(lista, opts){
+    opts = opts || {};
     if (!lista.length) throw new Error('No hay tiendas seleccionadas.');
     const accion = val('accion');
     const usuarios = [$('u1').value.trim(), $('u2').value.trim()].filter(Boolean);
@@ -546,12 +614,25 @@ async function buildCfg(lista){
       sufijo = 'script_' + s.nombre.replace(/\.\w+$/, '');
     }
     if (accion === 'copiar'){
-      if (!archivoSel) throw new Error('Seleccione el archivo .zip / .rar a copiar.');
-      cfg.archivo = { nombre: archivoSel.name, tamano: archivoSel.size };
-      cfg.destino = val('destino'); cfg.subcarpetaFecha = $('subFecha').checked;
+      if (!copiaFiles.length) throw new Error('Seleccione al menos un archivo a copiar.');
+      cfg.archivos = copiaFiles.map(f => ({ nombre: f.name, tamano: f.size }));
+      cfg.destino = val('destino');
+      cfg.subcarpetaFecha = $('subFecha').checked && cfg.destino !== 'imagenes';
       cfg.existe = val('existe'); cfg.verificarHash = $('hash').checked;
-      cfg.depurar = { auto: $('autoDep').checked, dias: Math.max(1, +$('autoDias').value || 30), simular: false };
-      sufijo = 'copiar_' + archivoSel.name.replace(/\.\w+$/, '');
+      cfg.depurar = { auto: ($('autoDep').checked && cfg.destino !== 'imagenes'), dias: Math.max(1, +$('autoDias').value || 30), simular: false };
+      sufijo = 'copiar_' + (copiaFiles.length === 1 ? copiaFiles[0].name.replace(/\.\w+$/, '') : copiaFiles.length + 'archivos');
+    }
+    if (accion === 'desplegar'){
+      cfg.rollback = !!opts.rollback;
+      cfg.modo = cfg.rollback ? 'rollback' : val('modo');
+      cfg.scriptDespliegue = await deployScriptObj();
+      cfg.verificarHash = false;
+      cfg.depurar = { auto: ($('depDesp').checked && !cfg.rollback), dias: Math.max(1, +$('depDespDias').value || 30), simular: false };
+      if (!cfg.rollback){
+        if (!zipSel) throw new Error('Seleccione el .zip de componentes a desplegar.');
+        cfg.archivo = { nombre: zipSel.name, tamano: zipSel.size };
+        sufijo = 'desplegar_' + zipSel.name.replace(/\.\w+$/, '');
+      } else { sufijo = 'revertir'; }
     }
     if (accion === 'depurar'){
       cfg.depurar = { auto: false, dias: Math.max(1, +$('depDias').value || 30), simular: $('simular').checked };
@@ -577,7 +658,9 @@ async function generar(lista, boxId){
     const cmd = `powershell -ExecutionPolicy Bypass -File .\\${nombre}`;
     box.innerHTML = `<div class="alert ok"><b>Ejecutor generado</b> para ${lista.length} tiendas: <code>${esc(nombre)}</code>
       <ol style="margin:8px 0 0 18px;padding:0">
-        ${accion === 'copiar' ? `<li>Póngalo en la misma carpeta que <code>${esc(archivoSel.name)}</code>.</li>` : '<li>Guárdelo en una carpeta de trabajo.</li>'}
+        ${accion === 'copiar' ? `<li>Póngalo en la misma carpeta que ${copiaFiles.length === 1 ? `<code>${esc(copiaFiles[0].name)}</code>` : `los ${copiaFiles.length} archivos`}.</li>`
+          : (accion === 'desplegar' && zipSel) ? `<li>Póngalo en la misma carpeta que <code>${esc(zipSel.name)}</code>.</li>`
+          : '<li>Guárdelo en una carpeta de trabajo.</li>'}
         <li>Abra PowerShell en esa carpeta y ejecute:</li></ol>
       <div class="cmdbox"><code>${esc(cmd)}</code><button class="sec" onclick="navigator.clipboard.writeText('${cmd.replace(/\\/g,'\\\\')}');this.textContent='Copiado'">Copiar</button></div>
       <div style="margin-top:6px">3. En la pestaña <b>Progreso</b>, pulse <i>Vigilar carpeta</i> y elija esa carpeta.</div></div>`;
@@ -666,12 +749,13 @@ function startPoll(){
   tick(); pollTimer = setInterval(tick, 1000);
 }
 
-function subirArchivo(file, box){
+function subirArchivo(file, box, reset){
   return new Promise((ok, fail) => {
     const x = new XMLHttpRequest();
     x.open('POST', AGENTE + '/api/subir');
     x.setRequestHeader('X-Token', agente.token);
     x.setRequestHeader('X-Nombre', encodeURIComponent(file.name));
+    x.setRequestHeader('X-Reset', reset ? '1' : '0');
     x.upload.onprogress = e => { if (e.lengthComputable) box.innerHTML = `<div class="alert info">Enviando <b>${esc(file.name)}</b> al agente… ${Math.round(100 * e.loaded / e.total)}%</div>`; };
     x.onload = () => { let d = {}; try { d = JSON.parse(x.responseText); } catch {} x.status === 200 ? ok(d) : fail(new Error(d.error || `Error ${x.status} al enviar el archivo`)); };
     x.onerror = () => fail(new Error('No se pudo enviar el archivo al agente.'));
@@ -679,7 +763,8 @@ function subirArchivo(file, box){
   });
 }
 
-async function ejecutar(boxId, lista){
+async function ejecutar(boxId, lista, opts){
+  opts = opts || {};
   ALERTAS.forEach(id => $(id).innerHTML = '');
   const box = $(boxId || 'genAlert');
   try {
@@ -689,13 +774,17 @@ async function ejecutar(boxId, lista){
       : 'El agente local no está abierto. Ábralo con Iniciar-Agente.cmd (arriba, en "Agente local").');
     if (agente.info.ocupado) throw new Error('El agente ya está ejecutando una tarea. Espere a que termine o cancélela en Progreso.');
     lista = lista || seleccionadas();
-    const { cfg } = await buildCfg(lista);
-    const que = cfg.accion === 'script' ? `ejecutar ${cfg.script.origen === 'consola' ? 'el comando' : cfg.script.nombre}`
-      : cfg.accion === 'copiar' ? `copiar ${cfg.archivo.nombre} a ${cfg.destino === 'raiz' ? 'D:\\' : 'D:\\Despliegues'}`
-      : (cfg.depurar.simular ? 'SIMULAR la depuración de' : 'DEPURAR') + ` D:\\Despliegues (> ${cfg.depurar.dias} días)`;
+    const { cfg } = await buildCfg(lista, opts);
+    let que;
+    if (cfg.accion === 'script') que = `ejecutar ${cfg.script.origen === 'consola' ? 'el comando' : cfg.script.nombre} en`;
+    else if (cfg.accion === 'desplegar') que = cfg.rollback ? 'REVERTIR el último despliegue en'
+      : (cfg.modo === 'solo' ? `copiar ${cfg.archivo.nombre} (sin ejecutar) a D:\\Despliegues en` : `DESPLEGAR ${cfg.archivo.nombre} (copiar + ejecutar) en`);
+    else if (cfg.accion === 'copiar') que = `copiar ${cfg.archivos.length} archivo(s) a ${cfg.destino === 'raiz' ? 'D:\\' : cfg.destino === 'imagenes' ? 'D:\\PixelPos\\Imagen_Talones' : 'D:\\Despliegues'} en`;
+    else que = (cfg.depurar.simular ? 'SIMULAR la depuración de' : 'DEPURAR') + ` D:\\Despliegues (> ${cfg.depurar.dias} días) en`;
     const marcas = Object.entries(lista.reduce((a, t) => (a[t.marca] = (a[t.marca] || 0) + 1, a), {})).map(([m, n]) => `${m}: ${n}`).join(', ');
-    if (!confirm(`Se va a ${que} en ${lista.length} tiendas.\n${marcas}\n\n¿Continuar?`)) return;
-    if (cfg.accion === 'copiar') await subirArchivo(archivoSel, box);
+    if (!confirm(`Se va a ${que} ${lista.length} tiendas.\n${marcas}\n\n¿Continuar?`)) return;
+    if (cfg.accion === 'copiar') { for (let i = 0; i < copiaFiles.length; i++) await subirArchivo(copiaFiles[i], box, i === 0); }
+    else if (cfg.accion === 'desplegar' && !cfg.rollback) await subirArchivo(zipSel, box, true);
     box.innerHTML = '<div class="alert info">Enviando la orden al agente…</div>';
     await api('/api/ejecutar', { method: 'POST', body: JSON.stringify(cfg) });
     box.innerHTML = `<div class="alert ok"><b>En ejecución</b> en ${lista.length} tiendas. Vea el avance en <b>Progreso de ejecución</b>.</div>`;
@@ -774,7 +863,7 @@ $('chkAll').onchange = e => {
 $('btnRunCmd').onclick = () => ejecutar('runAlert');
 $('btnRunFile').onclick = () => ejecutar('runAlertF');
 $('txtCmd').onkeydown = e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); ejecutar('runAlert'); } };
-document.querySelectorAll('input[name=accion],input[name=origen],input[name=destino]').forEach(r => r.onchange = syncAccion);
+document.querySelectorAll('input[name=accion],input[name=origen],input[name=destino],input[name=modo]').forEach(r => r.onchange = syncAccion);
 $('metodo').onchange = () => { const m = $('metodo').value;
   $('metodoHint').innerHTML = m === 'tarea' ? 'Crea una tarea programada que corre el script localmente en la tienda (como SYSTEM). Es la que mejor convive con antivirus EDR como SentinelOne.'
     : m === 'winrm' ? 'Usa PowerShell Remoting. Requiere WinRM habilitado (puerto 5985) en la tienda.'
@@ -782,7 +871,24 @@ $('metodo').onchange = () => { const m = $('metodo').value;
 $('metodo').onchange();
 $('subFecha').onchange = syncAccion;
 $('fScript').onchange = e => { scriptSel = e.target.files[0] || null; $('scriptInfo').innerHTML = scriptSel ? `<b>${esc(scriptSel.name)}</b> · ${scriptSel.size.toLocaleString('es')} bytes` : 'El script se incrusta en el ejecutor y se lanza en cada tienda.'; };
-$('fArchivo').onchange = e => { archivoSel = e.target.files[0] || null; $('archivoInfo').innerHTML = archivoSel ? `<b>${esc(archivoSel.name)}</b> · ${fmtMB(archivoSel.size)}. El ejecutor debe quedar en la <b>misma carpeta</b> que este archivo.` : ''; syncAccion(); };
+$('fArchivo').onchange = e => {
+  copiaFiles = Array.from(e.target.files || []);
+  $('archivoInfo').innerHTML = copiaFiles.length
+    ? `<b>${copiaFiles.length}</b> archivo(s): ${esc(copiaFiles.map(f => f.name).slice(0, 6).join(', '))}${copiaFiles.length > 6 ? '…' : ''} · ${fmtMB(copiaFiles.reduce((s, f) => s + f.size, 0))}`
+    : 'Puede seleccionar <b>uno o varios</b> archivos. Sin agente, el ejecutor .ps1 debe quedar en la <b>misma carpeta</b> que ellos.';
+  syncAccion();
+};
+$('fZip').onchange = e => { zipSel = e.target.files[0] || null;
+  $('zipInfo').innerHTML = (zipSel ? `<b>${esc(zipSel.name)}</b> · ${fmtMB(zipSel.size)} — se copia a ` : 'Se copia a ') +
+    `<code id="zipRuta"></code> y se fusiona en <code>D:\\PixelPos</code>: reemplaza, agrega y <b>nunca borra</b> los demás.`;
+  syncAccion(); };
+$('fScriptDesp').onchange = e => { scriptDespSel = e.target.files[0] || null;
+  $('scriptDespInfo').innerHTML = scriptDespSel ? `Se usará su script: <b>${esc(scriptDespSel.name)}</b> (en lugar del incluido).` : ''; };
+$('btnRevertir').onclick = () => {
+  if (!seleccionadas().length) { $('revAlert').innerHTML = '<div class="alert err">Seleccione primero las tiendas a revertir.</div>'; return; }
+  if (!confirm('REVERTIR el último despliegue regresará las tiendas seleccionadas al estado ANTERIOR (restaura lo reemplazado y quita lo agregado), reinicia servicios y pide reabrir las apps a mano.\n\n¿Continuar?')) return;
+  ejecutar('revAlert', null, { rollback: true });
+};
 $('btnGenerar').onclick = () => generar(null, 'genAlertPs');
 $('btnEjecutar').onclick = () => ejecutar('genAlert');
 $('btnLiberar').onclick = async () => {

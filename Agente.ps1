@@ -21,7 +21,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$Version = '2026.12.15.2135'
+$Version = '2026.12.15.2258'
 $Origenes = @('https://nva-15.github.io', 'null')     # 'null' = web abierta como archivo local (index.html)
 
 $Base = $env:LOCALAPPDATA
@@ -230,6 +230,243 @@ $Worker = {
         return @{ ok = ($fallos -eq 0); texto = $txt }
     }
 
+    # ---- Copia un archivo a la tienda. NO finaliza: devuelve @{ estado; txt; copied }. ----
+    function Copy-UnArchivo($local, $fileName, $fileSize, $hash, $destRel, $baseDone, $grandTotal) {
+        $destDir = $unc + $destRel
+        $destLocal = 'D:' + $destRel + '\' + $fileName
+        $dest = Join-Path $destDir $fileName
+        if (-not (Test-Path -LiteralPath $destDir)) { New-Item -ItemType Directory -Path $destDir -Force | Out-Null }
+        if ((Test-Path -LiteralPath $dest) -and $ctx.Existe -eq 'omitir') {
+            return @{ estado = 'Omitido'; txt = "Ya existe $destLocal (omitido)"; copied = 0 }
+        }
+        $free = [uint64]0; $tot = [uint64]0; $tf = [uint64]0
+        if ([DT.Native]::GetDiskFreeSpaceEx($destDir + '\', [ref]$free, [ref]$tot, [ref]$tf)) {
+            if ($free -lt [uint64]($fileSize + 50MB)) { return @{ estado = 'Falló'; txt = ("Espacio insuficiente en D: (libre {0}, requiere {1})" -f (Fmt-MB $free), (Fmt-MB $fileSize)); copied = 0 } }
+        }
+        $tmp = $dest + '.part'
+        St 'Copiando' ("Copiando a $destLocal")
+        $src = $null; $dst = $null
+        try {
+            $src = [IO.File]::Open($local, 'Open', 'Read', 'Read')
+            $dst = [IO.File]::Open($tmp, 'Create', 'Write', 'None')
+            $buf = New-Object byte[] (4MB)
+            $done = [int64]0
+            while (($n = $src.Read($buf, 0, $buf.Length)) -gt 0) {
+                $dst.Write($buf, 0, $n); $done += $n
+                if ($grandTotal -gt 0) { $it.progreso = [int](100 * ($baseDone + $done) / $grandTotal) }
+                $it.detalle = ("Copiando {0} {1}% ({2} de {3})" -f $fileName, $it.progreso, (Fmt-MB $done), (Fmt-MB $fileSize))
+            }
+        } finally { if ($src) { $src.Close() }; if ($dst) { $dst.Close() } }
+        $len = (Get-Item -LiteralPath $tmp).Length
+        if ($len -ne $fileSize) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue; return @{ estado = 'Falló'; txt = "$fileName incompleto ($len de $fileSize bytes)"; copied = 0 } }
+        if ($hash) {
+            St 'Copiando' "Verificando hash SHA256 de $fileName"
+            $hr = (Get-FileHash -LiteralPath $tmp -Algorithm SHA256).Hash
+            if ($hr -ne $hash) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue; return @{ estado = 'Falló'; txt = "${fileName}: el hash no coincide (copia corrupta)"; copied = 0 } }
+        }
+        if (Test-Path -LiteralPath $dest) { Remove-Item -LiteralPath $dest -Force }
+        Rename-Item -LiteralPath $tmp -NewName $fileName
+        return @{ estado = 'Completado'; txt = "$fileName -> $destLocal ($(Fmt-MB $fileSize))" + $(if ($hash) { ', hash OK' } else { '' }); copied = $fileSize }
+    }
+
+    # ---- Ejecuta un script (.ps1/.bat) en la tienda y FINALIZA con Fin. ----
+    #   $extraArgs: argumentos extra para el script (p. ej. -Zip "..." -Rollback). Puede ir vacío.
+    function Run-Script($scriptBytes, $scriptNombre, $scriptTipo, $extraArgs) {
+        $raizRel = '\Despliegues\_scripts'
+        $rel = $raizRel + '\' + $ctx.RunId
+        $stage = $unc + $rel
+        $stageLocal = 'D:' + $rel
+        $sufSvc = 0
+
+        # Lanza un comando en la tienda mediante un servicio temporal (como PsExec) y lo borra.
+        function Invoke-Remoto([string]$cmdLine) {
+            $script:sufSvc++
+            $svcN = 'DespliegueTmp_' + ($ctx.RunId -replace '\W', '') + '_' + ($ip -replace '\.', '') + '_' + $script:sufSvc
+            $o = & sc.exe "\\$ip" create $svcN binPath= ('cmd.exe /c start /b ' + $cmdLine) start= demand 2>&1
+            if ($LASTEXITCODE -ne 0) { return @{ ok = $false; txt = (($o | Out-String).Trim() -replace '\s+', ' '); svc = $null } }
+            $o2 = & sc.exe "\\$ip" start $svcN 2>&1      # cmd no es un servicio real: el error 1053 es esperado
+            return @{ ok = $true; txt = (($o2 | Out-String).Trim() -replace '\s+', ' '); svc = $svcN }
+        }
+        function Remove-Svc($n) { if ($n) { $null = & sc.exe "\\$ip" delete $n 2>&1 } }
+
+        # --- Tarea programada: lanza el script localmente en la tienda (como SYSTEM), sin ventana.
+        #     Windows la ejecuta de forma local, no la ve como "ejecución desde una máquina remota".
+        function Get-UserRemoto {
+            $c = $ctx.Creds[[int]($it.credencial -replace '\D', '') - 1]
+            $u = $c.UserName
+            if ($u.StartsWith('.\')) { $u = "$ip\" + $u.Substring(2) } elseif ($u -notmatch '\\|@') { $u = "$ip\$u" }
+            $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($c.Password)
+            try { $pw = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr) } finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
+            return @{ u = $u; pw = $pw }
+        }
+        function New-TareaRemota([string]$tn, [string]$cmdLine) {
+            $cr = Get-UserRemoto
+            $o1 = & schtasks.exe /create /s $ip /u $cr.u /p $cr.pw /tn $tn /tr $cmdLine /sc ONCE /st 00:00 /ru SYSTEM /rl HIGHEST /f 2>&1
+            if ($LASTEXITCODE -ne 0) { return @{ ok = $false; txt = (($o1 | Out-String).Trim() -replace '\s+', ' ') } }
+            $o2 = & schtasks.exe /run /s $ip /u $cr.u /p $cr.pw /tn $tn 2>&1
+            if ($LASTEXITCODE -ne 0) { return @{ ok = $false; txt = (($o2 | Out-String).Trim() -replace '\s+', ' ') } }
+            return @{ ok = $true; txt = (($o2 | Out-String).Trim() -replace '\s+', ' ') }
+        }
+        function End-TareaRemota([string]$tn) { $cr = Get-UserRemoto; $null = & schtasks.exe /end /s $ip /u $cr.u /p $cr.pw /tn $tn 2>&1 }
+        function Remove-Tarea([string]$tn) { if ($tn) { $cr = Get-UserRemoto; $null = & schtasks.exe /delete /s $ip /u $cr.u /p $cr.pw /tn $tn /f 2>&1 } }
+
+        # Detiene en la tienda los procesos lanzados desde D:\Despliegues\_scripts (y sus hijos).
+        #   modo 'actual'   : solo los de esta ejecución
+        #   modo 'anterior' : los de ejecuciones anteriores que quedaron pegadas
+        function Stop-Remoto([string]$modo) {
+            $kr = Join-Path $stage 'kill.done'
+            Remove-Item -LiteralPath $kr -Force -ErrorAction SilentlyContinue
+            $r = Invoke-Remoto ('powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ' + $stageLocal + '\kill.ps1 -Modo ' + $modo + ' -RunId ' + $ctx.RunId)
+            $lim = (Get-Date).AddSeconds(40)
+            while (-not (Test-Path -LiteralPath $kr) -and (Get-Date) -lt $lim) { Start-Sleep -Seconds 1 }
+            Remove-Svc $r.svc
+            if (Test-Path -LiteralPath $kr) { return ([IO.File]::ReadAllText($kr)).Trim() }
+            return 'no se confirmó la detención'
+        }
+
+        New-Item -ItemType Directory -Path $stage -Force | Out-Null
+        [IO.File]::WriteAllBytes((Join-Path $stage $scriptNombre), $scriptBytes)
+        $kill = @'
+param([string]$Modo = 'actual', [string]$RunId = '')
+$aqui = Split-Path -Parent $MyInvocation.MyCommand.Path
+$n = 0
+try {
+    $todos = @(Get-WmiObject Win32_Process)
+    if ($Modo -eq 'actual') {
+        $raices = @($todos | Where-Object { $_.CommandLine -and $_.CommandLine -like "*_scripts\$RunId\run.cmd*" })
+    } else {
+        $raices = @($todos | Where-Object { $_.CommandLine -and $_.CommandLine -like '*\Despliegues\_scripts\*' -and $_.CommandLine -notlike "*$RunId*" -and $_.ProcessId -ne $PID })
+    }
+    function Stop-Arbol($id) {
+        foreach ($h in @($todos | Where-Object { $_.ParentProcessId -eq $id })) { Stop-Arbol $h.ProcessId }
+        try { Stop-Process -Id $id -Force -ErrorAction Stop; $script:n++ } catch {}
+    }
+    foreach ($r in $raices) { Stop-Arbol $r.ProcessId }
+    $txt = "procesos detenidos: $n"
+} catch { $txt = 'error al detener: ' + $_.Exception.Message }
+[IO.File]::WriteAllText((Join-Path $aqui 'kill.done'), $txt)
+'@
+        [IO.File]::WriteAllText((Join-Path $stage 'kill.ps1'), $kill, [Text.Encoding]::ASCII)
+        $args = if ($extraArgs) { ' ' + $extraArgs } else { '' }
+        if ($scriptTipo -eq 'ps1') {
+            $linea = 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $scriptNombre + '"' + $args + ' < nul > "salida.log" 2>&1'
+        } else {
+            $linea = 'cmd.exe /c "' + $scriptNombre + '"' + $args + ' < nul > "salida.log" 2>&1'
+        }
+        $run = @(
+            '@echo off',
+            ('cd /d "' + $stageLocal + '"'),
+            '>"iniciado.txt" echo %DATE% %TIME%',
+            $linea,
+            '>"exitcode.tmp" echo %ERRORLEVEL%',
+            'move /y "exitcode.tmp" "exitcode.txt" >nul'
+        ) -join "`r`n"
+        [IO.File]::WriteAllText((Join-Path $stage 'run.cmd'), $run + "`r`n", [Text.Encoding]::ASCII)
+        $runLocal = $stageLocal + '\run.cmd'
+
+        # limpieza de ejecuciones anteriores que quedaron pegadas (carpetas sin exitcode.txt o servicios temporales viejos)
+        $raizUnc = $unc + $raizRel
+        $viejas = @(Get-ChildItem -LiteralPath $raizUnc -Directory -Force -ErrorAction SilentlyContinue |
+                    Where-Object { $_.Name -ne $ctx.RunId -and -not (Test-Path -LiteralPath (Join-Path $_.FullName 'exitcode.txt')) })
+        $svcViejos = @()
+        if ($ctx.Metodo -ne 'winrm') {
+            $q = & sc.exe "\\$ip" query type= service state= all 2>&1
+            $svcViejos = @($q | ForEach-Object { if ("$_" -match 'SERVICE_NAME:\s*(DespliegueTmp_\S+)') { $Matches[1] } })
+        }
+        if ($viejas.Count -or $svcViejos.Count) {
+            St 'Ejecutando' 'Limpiando una ejecución anterior que quedó pegada en esta tienda'
+            $res = ''
+            if ($viejas.Count -and $ctx.Metodo -ne 'winrm') { $res = Stop-Remoto 'anterior' }
+            foreach ($sv in $svcViejos) { Remove-Svc $sv }
+            foreach ($v in $viejas) { Remove-Item -LiteralPath $v.FullName -Recurse -Force -ErrorAction SilentlyContinue }
+            $it.salida = "[Limpieza previa] carpetas: $($viejas.Count), servicios temporales: $($svcViejos.Count), $res`r`n"
+        }
+
+        St 'Ejecutando' ("Iniciando $scriptNombre")
+        $svc = $null; $job = $null; $tarea = $null; $arranque = ''
+        if ($ctx.Metodo -eq 'winrm') {
+            if (-not (Test-Port $ip 5985 2500)) { Fin 'Sin conexión' 'Puerto 5985 (WinRM) cerrado. Use el método "Servicio temporal por SMB".'; return }
+            $c = $ctx.Creds[[int]($it.credencial -replace '\D', '') - 1]
+            $u = $c.UserName
+            if ($u.StartsWith('.\')) { $u = "$ip\" + $u.Substring(2) } elseif ($u -notmatch '\\|@') { $u = "$ip\$u" }
+            $pc = New-Object System.Management.Automation.PSCredential($u, $c.Password)
+            try {
+                $job = Invoke-Command -ComputerName $ip -Credential $pc -ScriptBlock { param($p) & cmd.exe /c $p } -ArgumentList $runLocal -AsJob -ErrorAction Stop
+            } catch { Fin 'Falló' ('WinRM: ' + $_.Exception.Message); return }
+        } elseif ($ctx.Metodo -eq 'tarea') {
+            $tn = 'DespliegueTmp_' + ($ctx.RunId -replace '\W', '') + '_' + ($ip -replace '\.', '')
+            $r = New-TareaRemota $tn ('cmd.exe /c ' + $runLocal)
+            if (-not $r.ok) { Fin 'Falló' ('No se pudo crear la tarea programada en la tienda: ' + $r.txt); return }
+            $tarea = $tn; $arranque = $r.txt
+        } else {
+            $r = Invoke-Remoto ('cmd.exe /c ' + $runLocal)
+            if (-not $r.ok) { Fin 'Falló' ('No se pudo crear el servicio temporal en la tienda: ' + $r.txt); return }
+            $svc = $r.svc; $arranque = $r.txt
+        }
+
+        $exitFile = Join-Path $stage 'exitcode.txt'
+        $iniFile = Join-Path $stage 'iniciado.txt'
+        $logVivo = Join-Path $stage 'salida.log'
+        $limite = (Get-Date).AddSeconds($ctx.Timeout)
+        $seg = 0; $motivo = ''
+        $previa = [string]$it.salida
+        while (-not (Test-Path -LiteralPath $exitFile)) {
+            Start-Sleep -Seconds 2; $seg += 2
+            if ($ctx.Cancelar) { $motivo = 'cancelado'; break }
+            if ((Get-Date) -ge $limite) { $motivo = 'tiempo'; break }
+            if ($seg -ge 45 -and -not (Test-Path -LiteralPath $iniFile)) { $motivo = 'noinicio'; break }
+            if ($job -and $job.State -eq 'Failed') { $motivo = 'winrm'; break }
+            # salida en vivo: lo que el script va imprimiendo se muestra mientras corre
+            $linea = ''
+            try {
+                if (Test-Path -LiteralPath $logVivo) {
+                    $fsv = [IO.File]::Open($logVivo, 'Open', 'Read', 'ReadWrite')
+                    try { $bv = New-Object byte[] ([Math]::Min($fsv.Length, 200000)); [void]$fsv.Read($bv, 0, $bv.Length) } finally { $fsv.Close() }
+                    $tv = Bytes-Text $bv
+                    $it.salida = $previa + $tv
+                    $linea = (($tv -split "`r?`n") | Where-Object { $_.Trim() } | Select-Object -Last 1)
+                }
+            } catch {}
+            $it.detalle = "[$seg s] " + $(if ($linea) { $linea.Trim() } elseif (Test-Path -LiteralPath $iniFile) { "Ejecutando $scriptNombre (aún sin salida)" } else { 'Esperando que arranque en la tienda...' })
+        }
+
+        $detenido = ''
+        if ($motivo -and $motivo -ne 'noinicio') {
+            St 'Ejecutando' 'Deteniendo el proceso en la tienda...'
+            if ($job) { Stop-Job $job -ErrorAction SilentlyContinue; $detenido = 'sesión WinRM cerrada' }
+            else { if ($tarea) { End-TareaRemota $tarea }; $detenido = Stop-Remoto 'actual' }
+        }
+        Remove-Svc $svc
+        Remove-Tarea $tarea
+        if ($job) { Remove-Job $job -Force -ErrorAction SilentlyContinue }
+
+        $salida = $previa
+        if (Test-Path -LiteralPath $logVivo) { $salida += Bytes-Text ([IO.File]::ReadAllBytes($logVivo)) }
+        if ($job -and $motivo -eq 'winrm') { $salida += "`r`n[WinRM] " + ($job.ChildJobs[0].JobStateInfo.Reason.Message) }
+        if ($salida.Length -gt 20000) { $salida = $salida.Substring(0, 20000) + "`r`n[... salida recortada ...]" }
+        $it.salida = $salida
+        $ultimas = (($salida -split "`r?`n") | Where-Object { $_.Trim() } | Select-Object -Last 3) -join ' | '
+
+        if (Test-Path -LiteralPath $exitFile) {
+            $code = [int](([IO.File]::ReadAllText($exitFile)).Trim())
+            if (-not $ctx.Conservar) { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue }
+            $txt = "Código $code" + $(if ($ultimas) { ": $ultimas" } else { '' })
+            if ($code -eq 0) { Fin 'Completado' $txt }
+            elseif ($code -eq 2) { Fin 'No aplica' $txt }
+            else { Fin 'Falló' $txt }
+        } elseif ($motivo -eq 'cancelado') {
+            Fin 'Cancelado' ("Cancelado por el usuario a los $seg s ($detenido). Última salida: $ultimas")
+        } elseif ($motivo -eq 'noinicio') {
+            Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
+            $via = if ($ctx.Metodo -eq 'tarea') { 'tarea programada' } elseif ($ctx.Metodo -eq 'winrm') { 'WinRM' } else { 'servicio temporal' }
+            Fin 'Falló' ("El script no arranco en la tienda en 45 s ($via): $arranque. Puede ser el antivirus (EDR) que bloqueo la ejecucion. Pruebe otro metodo o pida una exclusion.")
+        } elseif ($motivo -eq 'winrm') {
+            Fin 'Falló' ("WinRM: $ultimas")
+        } else {
+            Fin 'Falló' ("Tiempo agotado ({0} s): proceso detenido en la tienda ({1}). Última salida: {2}" -f $ctx.Timeout, $detenido, $ultimas)
+        }
+    }
+
     if ($ctx.Cancelar) { $it.estado = 'Cancelado'; $it.detalle = 'Cancelado por el usuario antes de iniciar'; $it.progreso = 100; $it.final = $true; return }
     $it.inicio = (Get-Date).ToString('s')
     $ip = $it.ip
@@ -277,53 +514,32 @@ $Worker = {
             Fin 'Falló' ('No se pudo conectar a D$: ' + $msgs[-1]); return
         }
 
+        # ¿la tienda es Papa Johns? (nombre empieza con PJ o IP en el segmento 10.89.x.x)
+        $esPJ = ($it.marca -match '(?i)papa') -or ($it.codigo -match '(?i)^PJ') -or ($it.tienda -match '(?i)^\s*PJ') -or ($it.ip -match '^10\.89\.')
+
         # 3) acción
         switch ($ctx.Accion) {
 
             'copiar' {
-                $destDir = $unc + $ctx.DestRel
-                $destLocal = 'D:' + $ctx.DestRel + '\' + $ctx.FileName
-                $dest = Join-Path $destDir $ctx.FileName
-                if (-not (Test-Path -LiteralPath $destDir)) { New-Item -ItemType Directory -Path $destDir -Force | Out-Null }
-                if ((Test-Path -LiteralPath $dest) -and $ctx.Existe -eq 'omitir') {
-                    $txt = "Ya existe $destLocal (omitido)"
-                    if ($ctx.DepurarAuto) { $r = Invoke-Depurar $unc $ctx.DepurarDias $false; $txt += ' | ' + $r.texto }
-                    Fin 'Omitido' $txt; return
+                $archs = @($ctx.Archivos)
+                if ($archs.Count -eq 0) { Fin 'Falló' 'No se indicó ningún archivo a copiar'; return }
+                $grand = [int64]0; foreach ($a in $archs) { $grand += [int64]$a.FileSize }
+                $base = [int64]0; $textos = @(); $oks = 0; $oms = 0; $fail = 0
+                foreach ($a in $archs) {
+                    $r = Copy-UnArchivo $a.Local $a.FileName ([int64]$a.FileSize) $a.Hash $ctx.DestRel $base $grand
+                    $base += [int64]$a.FileSize
+                    $textos += $r.txt
+                    if ($r.estado -eq 'Completado') { $oks++ } elseif ($r.estado -eq 'Omitido') { $oms++ } else { $fail++ }
                 }
-                $free = [uint64]0; $tot = [uint64]0; $tf = [uint64]0
-                if ([DT.Native]::GetDiskFreeSpaceEx($destDir + '\', [ref]$free, [ref]$tot, [ref]$tf)) {
-                    if ($free -lt [uint64]($ctx.FileSize + 50MB)) { Fin 'Falló' ("Espacio insuficiente en D: (libre {0}, requiere {1})" -f (Fmt-MB $free), (Fmt-MB $ctx.FileSize)); return }
+                $txt = $textos -join ' | '
+                if ($fail -gt 0) {
+                    if ($oks -gt 0 -or $oms -gt 0) { Fin 'Falló' ("$oks copiado(s), $oms omitido(s), $fail con error. $txt") }
+                    else { Fin 'Falló' $txt }
+                    return
                 }
-                $tmp = $dest + '.part'
-                St 'Copiando' ("Copiando a $destLocal")
-                $src = $null; $dst = $null
-                try {
-                    $src = [IO.File]::Open($ctx.Local, 'Open', 'Read', 'Read')
-                    $dst = [IO.File]::Open($tmp, 'Create', 'Write', 'None')
-                    $buf = New-Object byte[] (4MB)
-                    $done = [int64]0
-                    while (($n = $src.Read($buf, 0, $buf.Length)) -gt 0) {
-                        $dst.Write($buf, 0, $n); $done += $n
-                        if ($ctx.FileSize -gt 0) { $it.progreso = [int](100 * $done / $ctx.FileSize) }
-                        $it.detalle = ("Copiando {0}% ({1} de {2})" -f $it.progreso, (Fmt-MB $done), (Fmt-MB $ctx.FileSize))
-                    }
-                } finally { if ($src) { $src.Close() }; if ($dst) { $dst.Close() } }
-                $len = (Get-Item -LiteralPath $tmp).Length
-                if ($len -ne $ctx.FileSize) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue; Fin 'Falló' "Archivo incompleto ($len de $($ctx.FileSize) bytes)"; return }
-                if ($ctx.Hash) {
-                    St 'Copiando' 'Verificando hash SHA256'
-                    $hr = (Get-FileHash -LiteralPath $tmp -Algorithm SHA256).Hash
-                    if ($hr -ne $ctx.Hash) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue; Fin 'Falló' 'El hash no coincide: copia corrupta'; return }
-                }
-                if (Test-Path -LiteralPath $dest) { Remove-Item -LiteralPath $dest -Force }
-                Rename-Item -LiteralPath $tmp -NewName $ctx.FileName
-                $txt = "Copiado en $destLocal ($(Fmt-MB $ctx.FileSize))" + $(if ($ctx.Hash) { ', hash OK' } else { '' })
-                $estado = 'Completado'
-                if ($ctx.DepurarAuto) {
-                    St 'Depurando' $txt
-                    $r = Invoke-Depurar $unc $ctx.DepurarDias $false
-                    $txt += ' | ' + $r.texto
-                }
+                $estado = if ($oks -gt 0) { 'Completado' } else { 'Omitido' }
+                if ($ctx.DepurarAuto) { St 'Depurando' $txt; $d = Invoke-Depurar $unc $ctx.DepurarDias $false; $txt += ' | ' + $d.texto }
+                if ($archs.Count -gt 1) { $txt = "$($archs.Count) archivos: $txt" }
                 Fin $estado $txt
             }
 
@@ -334,198 +550,34 @@ $Worker = {
             }
 
             'script' {
-                $raizRel = '\Despliegues\_scripts'
-                $rel = $raizRel + '\' + $ctx.RunId
-                $stage = $unc + $rel
-                $stageLocal = 'D:' + $rel
-                $sufSvc = 0
+                Run-Script $ctx.ScriptBytes $ctx.ScriptNombre $ctx.ScriptTipo ''
+            }
 
-                # Lanza un comando en la tienda mediante un servicio temporal (como PsExec) y lo borra.
-                function Invoke-Remoto([string]$cmdLine) {
-                    $script:sufSvc++
-                    $svcN = 'DespliegueTmp_' + ($ctx.RunId -replace '\W', '') + '_' + ($ip -replace '\.', '') + '_' + $script:sufSvc
-                    $o = & sc.exe "\\$ip" create $svcN binPath= ('cmd.exe /c start /b ' + $cmdLine) start= demand 2>&1
-                    if ($LASTEXITCODE -ne 0) { return @{ ok = $false; txt = (($o | Out-String).Trim() -replace '\s+', ' '); svc = $null } }
-                    $o2 = & sc.exe "\\$ip" start $svcN 2>&1      # cmd no es un servicio real: el error 1053 es esperado
-                    return @{ ok = $true; txt = (($o2 | Out-String).Trim() -replace '\s+', ' '); svc = $svcN }
-                }
-                function Remove-Svc($n) { if ($n) { $null = & sc.exe "\\$ip" delete $n 2>&1 } }
+            'desplegar' {
+                $extra = ''
+                if ($esPJ) { $extra = ' -ConImpresionEtiqueta' }
 
-                # --- Tarea programada: lanza el script localmente en la tienda (como SYSTEM), sin ventana.
-                #     Windows la ejecuta de forma local, no la ve como "ejecución desde una máquina remota".
-                function Get-UserRemoto {
-                    $c = $ctx.Creds[[int]($it.credencial -replace '\D', '') - 1]
-                    $u = $c.UserName
-                    if ($u.StartsWith('.\')) { $u = "$ip\" + $u.Substring(2) } elseif ($u -notmatch '\\|@') { $u = "$ip\$u" }
-                    $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($c.Password)
-                    try { $pw = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr) } finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
-                    return @{ u = $u; pw = $pw }
-                }
-                function New-TareaRemota([string]$tn, [string]$cmdLine) {
-                    $cr = Get-UserRemoto
-                    $o1 = & schtasks.exe /create /s $ip /u $cr.u /p $cr.pw /tn $tn /tr $cmdLine /sc ONCE /st 00:00 /ru SYSTEM /rl HIGHEST /f 2>&1
-                    if ($LASTEXITCODE -ne 0) { return @{ ok = $false; txt = (($o1 | Out-String).Trim() -replace '\s+', ' ') } }
-                    $o2 = & schtasks.exe /run /s $ip /u $cr.u /p $cr.pw /tn $tn 2>&1
-                    if ($LASTEXITCODE -ne 0) { return @{ ok = $false; txt = (($o2 | Out-String).Trim() -replace '\s+', ' ') } }
-                    return @{ ok = $true; txt = (($o2 | Out-String).Trim() -replace '\s+', ' ') }
-                }
-                function End-TareaRemota([string]$tn) { $cr = Get-UserRemoto; $null = & schtasks.exe /end /s $ip /u $cr.u /p $cr.pw /tn $tn 2>&1 }
-                function Remove-Tarea([string]$tn) { if ($tn) { $cr = Get-UserRemoto; $null = & schtasks.exe /delete /s $ip /u $cr.u /p $cr.pw /tn $tn /f 2>&1 } }
-
-                # Detiene en la tienda los procesos lanzados desde D:\Despliegues\_scripts (y sus hijos).
-                #   modo 'actual'   : solo los de esta ejecución
-                #   modo 'anterior' : los de ejecuciones anteriores que quedaron pegadas
-                function Stop-Remoto([string]$modo) {
-                    $kr = Join-Path $stage 'kill.done'
-                    Remove-Item -LiteralPath $kr -Force -ErrorAction SilentlyContinue
-                    $r = Invoke-Remoto ('powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ' + $stageLocal + '\kill.ps1 -Modo ' + $modo + ' -RunId ' + $ctx.RunId)
-                    $lim = (Get-Date).AddSeconds(40)
-                    while (-not (Test-Path -LiteralPath $kr) -and (Get-Date) -lt $lim) { Start-Sleep -Seconds 1 }
-                    Remove-Svc $r.svc
-                    if (Test-Path -LiteralPath $kr) { return ([IO.File]::ReadAllText($kr)).Trim() }
-                    return 'no se confirmó la detención'
+                if ($ctx.Rollback) {
+                    St 'Ejecutando' 'Revirtiendo el último despliegue en la tienda'
+                    Run-Script $ctx.DeployBytes $ctx.DeployNombre 'ps1' ('-Rollback' + $extra)
+                    return
                 }
 
-                New-Item -ItemType Directory -Path $stage -Force | Out-Null
-                [IO.File]::WriteAllBytes((Join-Path $stage $ctx.ScriptNombre), $ctx.ScriptBytes)
-                $kill = @'
-param([string]$Modo = 'actual', [string]$RunId = '')
-$aqui = Split-Path -Parent $MyInvocation.MyCommand.Path
-$n = 0
-try {
-    $todos = @(Get-WmiObject Win32_Process)
-    if ($Modo -eq 'actual') {
-        $raices = @($todos | Where-Object { $_.CommandLine -and $_.CommandLine -like "*_scripts\$RunId\run.cmd*" })
-    } else {
-        $raices = @($todos | Where-Object { $_.CommandLine -and $_.CommandLine -like '*\Despliegues\_scripts\*' -and $_.CommandLine -notlike "*$RunId*" -and $_.ProcessId -ne $PID })
-    }
-    function Stop-Arbol($id) {
-        foreach ($h in @($todos | Where-Object { $_.ParentProcessId -eq $id })) { Stop-Arbol $h.ProcessId }
-        try { Stop-Process -Id $id -Force -ErrorAction Stop; $script:n++ } catch {}
-    }
-    foreach ($r in $raices) { Stop-Arbol $r.ProcessId }
-    $txt = "procesos detenidos: $n"
-} catch { $txt = 'error al detener: ' + $_.Exception.Message }
-[IO.File]::WriteAllText((Join-Path $aqui 'kill.done'), $txt)
-'@
-                [IO.File]::WriteAllText((Join-Path $stage 'kill.ps1'), $kill, [Text.Encoding]::ASCII)
-                if ($ctx.ScriptTipo -eq 'ps1') {
-                    $linea = 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $ctx.ScriptNombre + '" < nul > "salida.log" 2>&1'
-                } else {
-                    $linea = 'cmd.exe /c "' + $ctx.ScriptNombre + '" < nul > "salida.log" 2>&1'
-                }
-                $run = @(
-                    '@echo off',
-                    ('cd /d "' + $stageLocal + '"'),
-                    '>"iniciado.txt" echo %DATE% %TIME%',
-                    $linea,
-                    '>"exitcode.tmp" echo %ERRORLEVEL%',
-                    'move /y "exitcode.tmp" "exitcode.txt" >nul'
-                ) -join "`r`n"
-                [IO.File]::WriteAllText((Join-Path $stage 'run.cmd'), $run + "`r`n", [Text.Encoding]::ASCII)
-                $runLocal = $stageLocal + '\run.cmd'
+                # 1) copiar el .zip de componentes a D:\Despliegues\<fecha>
+                $r = Copy-UnArchivo $ctx.Local $ctx.FileName ([int64]$ctx.FileSize) $ctx.Hash $ctx.DestRel 0 ([int64]$ctx.FileSize)
+                if ($r.estado -eq 'Falló') { Fin 'Falló' ('No se pudo copiar el .zip: ' + $r.txt); return }
+                $zipLocal = 'D:' + $ctx.DestRel + '\' + $ctx.FileName
 
-                # limpieza de ejecuciones anteriores que quedaron pegadas (carpetas sin exitcode.txt o servicios temporales viejos)
-                $raizUnc = $unc + $raizRel
-                $viejas = @(Get-ChildItem -LiteralPath $raizUnc -Directory -Force -ErrorAction SilentlyContinue |
-                            Where-Object { $_.Name -ne $ctx.RunId -and -not (Test-Path -LiteralPath (Join-Path $_.FullName 'exitcode.txt')) })
-                $svcViejos = @()
-                if ($ctx.Metodo -ne 'winrm') {
-                    $q = & sc.exe "\\$ip" query type= service state= all 2>&1
-                    $svcViejos = @($q | ForEach-Object { if ("$_" -match 'SERVICE_NAME:\s*(DespliegueTmp_\S+)') { $Matches[1] } })
+                # 2) solo copiar, o copiar y ejecutar el despliegue
+                if ($ctx.Modo -eq 'solo') {
+                    $txt = $r.txt + ' | Copiado. Listo para desplegar (no se ejecutó el script).'
+                    if ($ctx.DepurarAuto) { St 'Depurando' $txt; $d = Invoke-Depurar $unc $ctx.DepurarDias $false; $txt += ' | ' + $d.texto }
+                    Fin 'Completado' $txt
+                    return
                 }
-                if ($viejas.Count -or $svcViejos.Count) {
-                    St 'Ejecutando' 'Limpiando una ejecución anterior que quedó pegada en esta tienda'
-                    $res = ''
-                    if ($viejas.Count -and $ctx.Metodo -ne 'winrm') { $res = Stop-Remoto 'anterior' }
-                    foreach ($sv in $svcViejos) { Remove-Svc $sv }
-                    foreach ($v in $viejas) { Remove-Item -LiteralPath $v.FullName -Recurse -Force -ErrorAction SilentlyContinue }
-                    $it.salida = "[Limpieza previa] carpetas: $($viejas.Count), servicios temporales: $($svcViejos.Count), $res`r`n"
-                }
-
-                St 'Ejecutando' ("Iniciando $($ctx.ScriptNombre)")
-                $svc = $null; $job = $null; $tarea = $null; $arranque = ''
-                if ($ctx.Metodo -eq 'winrm') {
-                    if (-not (Test-Port $ip 5985 2500)) { Fin 'Sin conexión' 'Puerto 5985 (WinRM) cerrado. Use el método "Servicio temporal por SMB".'; return }
-                    $c = $ctx.Creds[[int]($it.credencial -replace '\D', '') - 1]
-                    $u = $c.UserName
-                    if ($u.StartsWith('.\')) { $u = "$ip\" + $u.Substring(2) } elseif ($u -notmatch '\\|@') { $u = "$ip\$u" }
-                    $pc = New-Object System.Management.Automation.PSCredential($u, $c.Password)
-                    try {
-                        $job = Invoke-Command -ComputerName $ip -Credential $pc -ScriptBlock { param($p) & cmd.exe /c $p } -ArgumentList $runLocal -AsJob -ErrorAction Stop
-                    } catch { Fin 'Falló' ('WinRM: ' + $_.Exception.Message); return }
-                } elseif ($ctx.Metodo -eq 'tarea') {
-                    $tn = 'DespliegueTmp_' + ($ctx.RunId -replace '\W', '') + '_' + ($ip -replace '\.', '')
-                    $r = New-TareaRemota $tn ('cmd.exe /c ' + $runLocal)
-                    if (-not $r.ok) { Fin 'Falló' ('No se pudo crear la tarea programada en la tienda: ' + $r.txt); return }
-                    $tarea = $tn; $arranque = $r.txt
-                } else {
-                    $r = Invoke-Remoto ('cmd.exe /c ' + $runLocal)
-                    if (-not $r.ok) { Fin 'Falló' ('No se pudo crear el servicio temporal en la tienda: ' + $r.txt); return }
-                    $svc = $r.svc; $arranque = $r.txt
-                }
-
-                $exitFile = Join-Path $stage 'exitcode.txt'
-                $iniFile = Join-Path $stage 'iniciado.txt'
-                $logVivo = Join-Path $stage 'salida.log'
-                $limite = (Get-Date).AddSeconds($ctx.Timeout)
-                $seg = 0; $motivo = ''
-                $previa = [string]$it.salida
-                while (-not (Test-Path -LiteralPath $exitFile)) {
-                    Start-Sleep -Seconds 2; $seg += 2
-                    if ($ctx.Cancelar) { $motivo = 'cancelado'; break }
-                    if ((Get-Date) -ge $limite) { $motivo = 'tiempo'; break }
-                    if ($seg -ge 45 -and -not (Test-Path -LiteralPath $iniFile)) { $motivo = 'noinicio'; break }
-                    if ($job -and $job.State -eq 'Failed') { $motivo = 'winrm'; break }
-                    # salida en vivo: lo que el script va imprimiendo se muestra mientras corre
-                    $linea = ''
-                    try {
-                        if (Test-Path -LiteralPath $logVivo) {
-                            $fsv = [IO.File]::Open($logVivo, 'Open', 'Read', 'ReadWrite')
-                            try { $bv = New-Object byte[] ([Math]::Min($fsv.Length, 200000)); [void]$fsv.Read($bv, 0, $bv.Length) } finally { $fsv.Close() }
-                            $tv = Bytes-Text $bv
-                            $it.salida = $previa + $tv
-                            $linea = (($tv -split "`r?`n") | Where-Object { $_.Trim() } | Select-Object -Last 1)
-                        }
-                    } catch {}
-                    $it.detalle = "[$seg s] " + $(if ($linea) { $linea.Trim() } elseif (Test-Path -LiteralPath $iniFile) { "Ejecutando $($ctx.ScriptNombre) (aún sin salida)" } else { 'Esperando que arranque en la tienda...' })
-                }
-
-                $detenido = ''
-                if ($motivo -and $motivo -ne 'noinicio') {
-                    St 'Ejecutando' 'Deteniendo el proceso en la tienda...'
-                    if ($job) { Stop-Job $job -ErrorAction SilentlyContinue; $detenido = 'sesión WinRM cerrada' }
-                    else { if ($tarea) { End-TareaRemota $tarea }; $detenido = Stop-Remoto 'actual' }
-                }
-                Remove-Svc $svc
-                Remove-Tarea $tarea
-                if ($job) { Remove-Job $job -Force -ErrorAction SilentlyContinue }
-
-                $salida = $previa
-                if (Test-Path -LiteralPath $logVivo) { $salida += Bytes-Text ([IO.File]::ReadAllBytes($logVivo)) }
-                if ($job -and $motivo -eq 'winrm') { $salida += "`r`n[WinRM] " + ($job.ChildJobs[0].JobStateInfo.Reason.Message) }
-                if ($salida.Length -gt 20000) { $salida = $salida.Substring(0, 20000) + "`r`n[... salida recortada ...]" }
-                $it.salida = $salida
-                $ultimas = (($salida -split "`r?`n") | Where-Object { $_.Trim() } | Select-Object -Last 3) -join ' | '
-
-                if (Test-Path -LiteralPath $exitFile) {
-                    $code = [int](([IO.File]::ReadAllText($exitFile)).Trim())
-                    if (-not $ctx.Conservar) { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue }
-                    $txt = "Código $code" + $(if ($ultimas) { ": $ultimas" } else { '' })
-                    if ($code -eq 0) { Fin 'Completado' $txt }
-                    elseif ($code -eq 2) { Fin 'No aplica' $txt }
-                    else { Fin 'Falló' $txt }
-                } elseif ($motivo -eq 'cancelado') {
-                    Fin 'Cancelado' ("Cancelado por el usuario a los $seg s ($detenido). Última salida: $ultimas")
-                } elseif ($motivo -eq 'noinicio') {
-                    Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
-                    $via = if ($ctx.Metodo -eq 'tarea') { 'tarea programada' } elseif ($ctx.Metodo -eq 'winrm') { 'WinRM' } else { 'servicio temporal' }
-                    Fin 'Falló' ("El script no arranco en la tienda en 45 s ($via): $arranque. Puede ser el antivirus (EDR) que bloqueo la ejecucion. Pruebe otro metodo o pida una exclusion.")
-                } elseif ($motivo -eq 'winrm') {
-                    Fin 'Falló' ("WinRM: $ultimas")
-                } else {
-                    Fin 'Falló' ("Tiempo agotado ({0} s): proceso detenido en la tienda ({1}). Última salida: {2}" -f $ctx.Timeout, $detenido, $ultimas)
-                }
+                St 'Ejecutando' 'Componentes copiados; iniciando el despliegue en la tienda'
+                $it.salida = "[Copia] $($r.txt)`r`n"
+                Run-Script $ctx.DeployBytes $ctx.DeployNombre 'ps1' ('-Zip "' + $zipLocal + '"' + $extra)
             }
         }
     } catch {
@@ -538,7 +590,7 @@ try {
 
 
 # ---------------------------------------------------------------- estado del trabajo en curso
-$Acciones = @{ script = 'Ejecutar script'; copiar = 'Copiar archivo'; depurar = 'Depurar D:\Despliegues' }
+$Acciones = @{ script = 'Ejecutar script'; copiar = 'Copiar archivo'; depurar = 'Depurar D:\Despliegues'; desplegar = 'Desplegar componentes' }
 $S = @{ Items = $null; Ctx = $null; Pool = $null; Jobs = $null; Meta = $null; Guardado = $true; Hechos = 0 }
 $Colores = @{ 'Completado' = 'Green'; 'Omitido' = 'DarkYellow'; 'No aplica' = 'DarkYellow'; 'Falló' = 'Red'; 'Sin conexión' = 'Magenta'; 'Credenciales inválidas' = 'Magenta'; 'Cancelado' = 'DarkGray' }
 
@@ -572,16 +624,41 @@ function Start-Trabajo($cfg) {
         $ctx.ScriptBytes = [Convert]::FromBase64String($cfg.script.b64)
         $desc += ': ' + $cfg.script.nombre
     } elseif ($cfg.accion -eq 'copiar') {
-        $local = Join-Path $DirArch ([IO.Path]::GetFileName($cfg.archivo.nombre))
-        if (-not (Test-Path -LiteralPath $local)) { throw "El archivo '$($cfg.archivo.nombre)' no se subió al agente." }
-        $fi = Get-Item -LiteralPath $local
-        if ($fi.Length -ne [int64]$cfg.archivo.tamano) { throw "El archivo recibido está incompleto ($($fi.Length) de $($cfg.archivo.tamano) bytes)." }
-        $ctx.Local = $fi.FullName; $ctx.FileName = $fi.Name; $ctx.FileSize = [int64]$fi.Length; $ctx.Existe = $cfg.existe
-        $ctx.DestRel = $(if ($cfg.destino -eq 'raiz') { '' } else { '\Despliegues' })
-        if ($cfg.subcarpetaFecha) { $ctx.DestRel += '\' + $ctx.Fecha }
-        $ctx.Hash = $null
-        if ($cfg.verificarHash) { $ctx.Hash = (Get-FileHash -LiteralPath $fi.FullName -Algorithm SHA256).Hash }
-        $desc += ': ' + $fi.Name + ' -> D:' + $ctx.DestRel
+        $ctx.Existe = $cfg.existe
+        $ctx.DestRel = $(switch ($cfg.destino) { 'raiz' { '' } 'imagenes' { '\PixelPos\Imagen_Talones' } default { '\Despliegues' } })
+        if ($cfg.subcarpetaFecha -and $cfg.destino -ne 'imagenes') { $ctx.DestRel += '\' + $ctx.Fecha }
+        $arr = if ($cfg.archivos) { @($cfg.archivos) } elseif ($cfg.archivo) { @($cfg.archivo) } else { @() }
+        if ($arr.Count -eq 0) { throw 'No se indicó ningún archivo a copiar.' }
+        $lista = New-Object System.Collections.ArrayList
+        foreach ($a in $arr) {
+            $local = Join-Path $DirArch ([IO.Path]::GetFileName($a.nombre))
+            if (-not (Test-Path -LiteralPath $local)) { throw "El archivo '$($a.nombre)' no se subió al agente." }
+            $fi = Get-Item -LiteralPath $local
+            if ($fi.Length -ne [int64]$a.tamano) { throw "El archivo '$($a.nombre)' se recibió incompleto ($($fi.Length) de $($a.tamano) bytes)." }
+            $h = $null
+            if ($cfg.verificarHash) { $h = (Get-FileHash -LiteralPath $fi.FullName -Algorithm SHA256).Hash }
+            [void]$lista.Add(@{ Local = $fi.FullName; FileName = $fi.Name; FileSize = [int64]$fi.Length; Hash = $h })
+        }
+        $ctx.Archivos = @($lista)
+        $desc += ': ' + (($lista | ForEach-Object { $_.FileName }) -join ', ') + ' -> D:' + $ctx.DestRel
+    } elseif ($cfg.accion -eq 'desplegar') {
+        $ctx.Modo = [string]$cfg.modo; $ctx.Rollback = [bool]$cfg.rollback
+        $ctx.DeployBytes = [Convert]::FromBase64String($cfg.scriptDespliegue.b64)
+        $ctx.DeployNombre = $cfg.scriptDespliegue.nombre
+        if ($ctx.Rollback) {
+            $desc = 'Revertir último despliegue'
+        } else {
+            $a = $cfg.archivo
+            $local = Join-Path $DirArch ([IO.Path]::GetFileName($a.nombre))
+            if (-not (Test-Path -LiteralPath $local)) { throw "El .zip '$($a.nombre)' no se subió al agente." }
+            $fi = Get-Item -LiteralPath $local
+            if ($fi.Length -ne [int64]$a.tamano) { throw "El .zip se recibió incompleto ($($fi.Length) de $($a.tamano) bytes)." }
+            $ctx.Local = $fi.FullName; $ctx.FileName = $fi.Name; $ctx.FileSize = [int64]$fi.Length; $ctx.Existe = 'sobrescribir'
+            $ctx.DestRel = '\Despliegues\' + $ctx.Fecha
+            $ctx.Hash = $null
+            if ($cfg.verificarHash) { $ctx.Hash = (Get-FileHash -LiteralPath $fi.FullName -Algorithm SHA256).Hash }
+            $desc += ($(if ($ctx.Modo -eq 'solo') { ' (solo copiar el .zip): ' } else { ' (copiar y ejecutar): ' })) + $fi.Name
+        }
     } elseif ($cfg.accion -eq 'depurar') {
         $desc += " (> $($ctx.DepurarDias) días" + $(if ($ctx.DepurarSimular) { ', simulación)' } else { ')' })
     } else { throw "Acción desconocida: $($cfg.accion)" }
@@ -667,7 +744,7 @@ function Invoke-Peticion($hc) {
         if ($Origenes -notcontains $origin) { Send-Json $hc 403 @{ error = "Origen no autorizado: $origin" }; return }
         $res.AddHeader('Access-Control-Allow-Origin', $origin)
         $res.AddHeader('Vary', 'Origin')
-        $res.AddHeader('Access-Control-Allow-Headers', 'Content-Type, X-Token, X-Nombre')
+        $res.AddHeader('Access-Control-Allow-Headers', 'Content-Type, X-Token, X-Nombre, X-Reset')
         $res.AddHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
         $res.AddHeader('Access-Control-Allow-Private-Network', 'true')
         $res.AddHeader('Access-Control-Max-Age', '600')
@@ -686,7 +763,8 @@ function Invoke-Peticion($hc) {
             if (Test-Ocupado) { Send-Json $hc 409 @{ error = 'Hay una ejecución en curso' }; return }
             $nombre = [IO.Path]::GetFileName([uri]::UnescapeDataString([string]$req.Headers['X-Nombre']))
             if (-not $nombre) { Send-Json $hc 400 @{ error = 'Falta el nombre del archivo' }; return }
-            Get-ChildItem -LiteralPath $DirArch -File | Remove-Item -Force -ErrorAction SilentlyContinue   # solo se guarda el último
+            # X-Reset: '0' = agregar a los ya recibidos (varios archivos); otro valor o ausente = empezar de cero
+            if ([string]$req.Headers['X-Reset'] -ne '0') { Get-ChildItem -LiteralPath $DirArch -File | Remove-Item -Force -ErrorAction SilentlyContinue }
             $dest = Join-Path $DirArch $nombre
             Write-Host ("  Recibiendo archivo {0}..." -f $nombre) -ForegroundColor DarkGray
             $fs = [IO.File]::Open($dest, 'Create', 'Write', 'None')

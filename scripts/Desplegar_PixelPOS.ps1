@@ -1,26 +1,40 @@
 ﻿# ==========================================================
-#  Despliegue de componentes PixelPOS (para el agente, método Tarea programada)
-#  Pasos:
-#   1. Busca el .zip más reciente en D:\Despliegues (lo deja ahí la acción "Copiar archivo").
+#  Despliegue de componentes PixelPOS  (para el agente, método Tarea programada)
+#
+#  DESPLIEGUE (normal):
+#   1. Toma el .zip indicado con -Zip (o el más reciente de D:\Despliegues).
 #   2. Lo descomprime en una carpeta temporal.
 #   3. Detiene servicios y cierra las aplicaciones que bloquean los archivos.
-#   4. FUSIONA el contenido en D:\PixelPos (robocopy /E):
-#        - reemplaza los archivos y carpetas con el mismo nombre,
+#   4. RESPALDO (backup) con todo cerrado, en D:\Despliegues\_backup\<id>:
+#        - copia los archivos de D:\PixelPos que se van a REEMPLAZAR,
+#        - anota los que se van a AGREGAR (nuevos).
+#   5. FUSIONA el contenido en D:\PixelPos (robocopy /E /IS):
+#        - reemplaza los archivos/carpetas con el mismo nombre,
 #        - agrega los nuevos,
 #        - NO borra ni toca los demás archivos que ya existían.
-#   5. Reinicia los servicios.
-#  Todo se registra para trazabilidad. Corre como SYSTEM, sin ventana.
-#  Códigos: 0 = OK | 1 = error | 2 = no se encontró .zip
+#   6. Reinicia los servicios (NO reabre aplicaciones: la tienda las abre a mano).
+#
+#  ROLLBACK (con -Rollback): regresa al último respaldo:
+#        detiene servicios/apps -> restaura los reemplazados -> borra los agregados
+#        -> reinicia servicios.
+#
+#  Corre como SYSTEM, sin ventana. Todo se registra para trazabilidad.
+#  Códigos de salida:  0 = OK | 1 = error | 2 = no hay .zip / no hay respaldo
 # ==========================================================
+param(
+    [string]$Zip = '',                 # ruta exacta del .zip a desplegar (vacío = el más reciente de D:\Despliegues)
+    [switch]$ConImpresionEtiqueta,     # tiendas Papa Johns: el aviso incluye ImpresionEtiqueta
+    [switch]$Rollback                  # revertir al último respaldo en lugar de desplegar
+)
 
 # ---------------- CONFIGURACIÓN (ajuste si cambia algo) ----------------
-$Destino     = 'D:\PixelPos'                                   # carpeta destino a fusionar
-$ZipDir      = 'D:\Despliegues'                                # dónde buscar el .zip copiado
-$ZipNombre   = ''                                              # nombre exacto del .zip; vacío = el más reciente
-$Servicios   = @('APILocalService', 'ASSA_Comanda', 'ASSA_Sovos')   # servicios a detener/reiniciar
-$DetenerSpooler = $true                                        # detener/reiniciar la cola de impresión
-$Procesos    = @('ASSA_TPickUp', 'impPixel', 'Pixelpos', 'PixelBackUpSe', 'PixelRemote', 'SYSTEMSET', 'RepSrv')  # .exe a cerrar
-$EsperaSeg   = 60                                              # espera máxima por servicio
+$Destino        = 'D:\PixelPos'                                 # carpeta destino a fusionar
+$ZipDir         = 'D:\Despliegues'                              # dónde buscar el .zip
+$BackupRoot     = 'D:\Despliegues\_backup'                      # respaldos para rollback
+$Servicios      = @('APILocalService', 'ASSA_Comanda', 'ASSA_Sovos', 'ASSA_KioskoNGR')  # servicios (orden de reinicio)
+$DetenerSpooler = $true                                         # detener/reiniciar la cola de impresión
+$Procesos       = @('ASSA_TPickUp', 'ASSA_ImpresionEtiqueta', 'impPixel', 'Pixelpos', 'PixelBackUpSe', 'PixelRemote', 'SYSTEMSET', 'RepSrv')  # .exe a cerrar
+$EsperaSeg      = 60                                            # espera máxima por servicio
 # -----------------------------------------------------------------------
 
 $ErrorActionPreference = 'Continue'
@@ -59,37 +73,140 @@ function Detener([string]$n) {
 }
 function Iniciar([string]$n) {
     $svc = New-Object System.ServiceProcess.ServiceController($n)
-    try { $svc.Refresh() } catch { return }
+    try { $svc.Refresh() } catch { Log "[$n] NO EXISTE (se omite)."; return }
     if ($svc.Status -eq 'Running') { Log "[$n] Ya estaba EN EJECUCION."; return }
     Log "[$n] INICIANDO..."
     try { if ($svc.Status -ne 'StartPending') { $svc.Start() }; $svc.WaitForStatus('Running', $Espera); Log "[$n] INICIADO." }
     catch { Log "[$n] ERROR al iniciar: $(Msg $_)"; $script:Errores++ }
 }
 
+# Lista de servicios en el orden de reinicio pedido: spooler primero.
+$svcList = @()
+if ($DetenerSpooler) { $svcList += 'spooler' }
+$svcList += $Servicios
+
+function Detener-Todo {
+    Log '---------- Deteniendo servicios ----------'
+    # para detener da igual el orden; usamos la misma lista
+    foreach ($n in $svcList) { if (-not (Detener $n)) { $script:Errores++ } }
+    Log '---------- Cerrando aplicaciones ----------'
+    foreach ($p in $Procesos) {
+        $procs = @(Get-Process -Name $p -ErrorAction SilentlyContinue)
+        if ($procs.Count -eq 0) { Log "[$p] no estaba en ejecucion."; continue }
+        try { Stop-Process -Name $p -Force -ErrorAction Stop; Log "[$p] cerrado ($($procs.Count) proceso(s))." }
+        catch { Log "[$p] ERROR al cerrar: $(Msg $_)"; $script:Errores++ }
+    }
+    Start-Sleep -Seconds 3   # dar tiempo a que se liberen los archivos
+}
+function Iniciar-Todo {
+    Log '---------- Reiniciando servicios ----------'
+    foreach ($n in $svcList) { Iniciar $n }   # spooler, APILocalService, ASSA_Comanda, ASSA_Sovos, ASSA_KioskoNGR
+}
+function Verificar {
+    Start-Sleep -Seconds 4
+    $fallos = 0
+    foreach ($n in $svcList) {
+        $svc = New-Object System.ServiceProcess.ServiceController($n)
+        try { $svc.Refresh() } catch { continue }
+        if ($svc.Status -eq 'Running') { Log "[$n] OK - EN EJECUCION" } else { Log "[$n] FALLO - Estado: $($svc.Status)"; $fallos++ }
+    }
+    return $fallos
+}
+function Aviso-Reabrir {
+    $apps = @('impPixel')
+    if ($ConImpresionEtiqueta) { $apps += 'ImpresionEtiqueta' }
+    $txt = ($apps -join ', ')
+    Log '*********************************************************'
+    Log ("ACCION REQUERIDA EN TIENDA: reabrir manualmente -> {0}" -f $txt)
+    Log '*********************************************************'
+    return $txt
+}
+
+# ==========================================================
+#  ROLLBACK
+# ==========================================================
+if ($Rollback) {
+    Log '==================== INICIO ROLLBACK ===================='
+    Log ("Equipo: {0} | Destino: {1}" -f $env:COMPUTERNAME, $Destino)
+    $punt = Join-Path $BackupRoot '_ultimo.txt'
+    if (-not (Test-Path $punt)) { Log "No hay respaldo para revertir (falta $punt)."; exit 2 }
+    $id = (Get-Content -LiteralPath $punt -Raw -ErrorAction SilentlyContinue)
+    if ($id) { $id = $id.Trim() }
+    $bdir = Join-Path $BackupRoot $id
+    if (-not $id -or -not (Test-Path $bdir)) { Log "El respaldo indicado no existe: $bdir"; exit 2 }
+    Log ("Respaldo a restaurar: {0}" -f $bdir)
+
+    Detener-Todo
+
+    # restaurar los archivos que se habían reemplazado
+    $rep = Join-Path $bdir 'reemplazados'
+    if (Test-Path $rep) {
+        Log "---------- Restaurando archivos reemplazados ----------"
+        $rcLog = Join-Path $LogDir ('rollback_{0}.log' -f (Get-Date -Format 'yyyyMMdd_HHmmss'))
+        & robocopy.exe $rep $Destino /E /IS /R:2 /W:3 /NP /NDL /NFL /LOG:$rcLog | Out-Null
+        $rc = $LASTEXITCODE
+        Log ("robocopy (restaurar) termino con codigo {0} ({1})." -f $rc, $(if ($rc -lt 8) { 'OK' } else { 'con errores' }))
+        if ($rc -ge 8) { $Errores++ }
+    } else { Log "El respaldo no tenia archivos reemplazados (nada que restaurar)." }
+
+    # borrar los archivos que se habían agregado como nuevos
+    $addList = Join-Path $bdir 'agregados.txt'
+    $borrados = 0; $noBorrados = 0
+    if (Test-Path $addList) {
+        Log "---------- Quitando archivos agregados por el despliegue ----------"
+        foreach ($rel in @(Get-Content -LiteralPath $addList -ErrorAction SilentlyContinue)) {
+            $rel = ($rel -as [string])
+            if (-not $rel -or -not $rel.Trim()) { continue }
+            $f = Join-Path $Destino $rel.Trim()
+            if (Test-Path -LiteralPath $f) {
+                try { Remove-Item -LiteralPath $f -Force -ErrorAction Stop; $borrados++ }
+                catch { Log ("No se pudo borrar {0}: {1}" -f $f, (Msg $_)); $noBorrados++ }
+            }
+        }
+        Log ("Agregados quitados: {0} (no se pudieron: {1})." -f $borrados, $noBorrados)
+    } else { Log "El respaldo no tenia lista de agregados." }
+
+    Iniciar-Todo
+    $fallos = Verificar
+    $apps = Aviso-Reabrir
+
+    # marcar el respaldo como ya revertido para no reaplicarlo
+    try { Move-Item -LiteralPath $punt -Destination (Join-Path $BackupRoot ('_revertido_{0}.txt' -f $id)) -Force -ErrorAction Stop } catch {}
+
+    Log "Log: $LogFile"
+    if ($Errores -gt 0 -or $noBorrados -gt 0) { Log ("RESULTADO: ROLLBACK con {0} aviso(s). Reabrir en tienda: {1}" -f ($Errores + $noBorrados), $apps); exit 1 }
+    if ($fallos -gt 0)  { Log ("RESULTADO: ROLLBACK aplicado, pero {0} servicio(s) no quedaron en ejecucion. Reabrir en tienda: {1}" -f $fallos, $apps); exit 1 }
+    Log ("RESULTADO: ROLLBACK COMPLETADO. Reabrir en tienda: {0}" -f $apps)
+    exit 0
+}
+
+# ==========================================================
+#  DESPLIEGUE NORMAL
+# ==========================================================
 Log '==================== INICIO DESPLIEGUE ===================='
 Log ("Equipo: {0} | Destino: {1}" -f $env:COMPUTERNAME, $Destino)
 
 # ---------- 1. localizar el .zip ----------
-if (-not (Test-Path $ZipDir)) { Log "No existe $ZipDir. Primero use 'Copiar archivo' para dejar el .zip."; exit 2 }
-if ($ZipNombre) {
-    $zip = Get-ChildItem -Path $ZipDir -Recurse -Filter $ZipNombre -ErrorAction SilentlyContinue | Select-Object -First 1
+if ($Zip) {
+    if (-not (Test-Path -LiteralPath $Zip)) { Log "No existe el .zip indicado: $Zip"; exit 2 }
+    $zipItem = Get-Item -LiteralPath $Zip
 } else {
-    $zip = Get-ChildItem -Path $ZipDir -Recurse -Filter *.zip -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notmatch '\\_extract\\' } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if (-not (Test-Path $ZipDir)) { Log "No existe $ZipDir. Primero use 'Copiar archivo' para dejar el .zip."; exit 2 }
+    $zipItem = Get-ChildItem -Path $ZipDir -Recurse -Filter *.zip -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notmatch '\\_extract\\' -and $_.FullName -notmatch '\\_backup\\' } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
 }
-if (-not $zip) { Log "No se encontró ningún .zip en $ZipDir. Copie primero los componentes."; exit 2 }
-Log ("ZIP: {0} ({1:N1} MB, {2})" -f $zip.FullName, ($zip.Length / 1MB), $zip.LastWriteTime)
+if (-not $zipItem) { Log "No se encontro ningun .zip en $ZipDir. Copie primero los componentes."; exit 2 }
+Log ("ZIP: {0} ({1:N1} MB, {2})" -f $zipItem.FullName, ($zipItem.Length / 1MB), $zipItem.LastWriteTime)
 
 # ---------- 2. descomprimir ----------
 $Extract = Join-Path $ZipDir ('_extract\' + (Get-Date -Format 'yyyyMMdd_HHmmss'))
 try {
     New-Item -ItemType Directory -Path $Extract -Force | Out-Null
-    $ok = $false
-    try { Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction Stop; [System.IO.Compression.ZipFile]::ExtractToDirectory($zip.FullName, $Extract); $ok = $true }
+    try { Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction Stop; [System.IO.Compression.ZipFile]::ExtractToDirectory($zipItem.FullName, $Extract) }
     catch {
         # Respaldo para versiones de Windows sin .NET 4.5: Shell.Application
         $sh = New-Object -ComObject Shell.Application
-        $sh.NameSpace($Extract).CopyHere($sh.NameSpace($zip.FullName).Items(), 0x14)
-        Start-Sleep 2; $ok = $true
+        $sh.NameSpace($Extract).CopyHere($sh.NameSpace($zipItem.FullName).Items(), 0x14)
+        Start-Sleep 2
     }
     Log "Descomprimido en: $Extract"
 } catch { Log "ERROR al descomprimir: $(Msg $_)"; exit 1 }
@@ -100,49 +217,74 @@ if ($hijos.Count -eq 1 -and $hijos[0].PSIsContainer) { $Origen = $hijos[0].FullN
 Log "Origen a copiar: $Origen"
 
 # ---------- 3. detener servicios y aplicaciones ----------
-Log '---------- Deteniendo servicios ----------'
-$svcList = @($Servicios)
-if ($DetenerSpooler) { $svcList += 'spooler' }
-foreach ($n in $svcList) { if (-not (Detener $n)) { $Errores++ } }
+Detener-Todo
 
-Log '---------- Cerrando aplicaciones ----------'
-foreach ($p in $Procesos) {
-    $procs = @(Get-Process -Name $p -ErrorAction SilentlyContinue)
-    if ($procs.Count -eq 0) { Log "[$p] no estaba en ejecución."; continue }
-    try { Stop-Process -Name $p -Force -ErrorAction Stop; Log "[$p] cerrado ($($procs.Count) proceso(s))." }
-    catch { Log "[$p] ERROR al cerrar: $(Msg $_)"; $Errores++ }
-}
-Start-Sleep -Seconds 3   # dar tiempo a que se liberen los archivos
-
-# ---------- 4. fusionar en el destino (robocopy /E, sin borrar lo demás) ----------
+# ---------- 4. RESPALDO (con todo cerrado) ----------
 if (-not (Test-Path $Destino)) { New-Item -ItemType Directory -Path $Destino -Force | Out-Null }
+$BkId  = Get-Date -Format 'yyyyMMdd_HHmmss'
+$Bdir  = Join-Path $BackupRoot $BkId
+$BkRep = Join-Path $Bdir 'reemplazados'
+$BkAdd = Join-Path $Bdir 'agregados.txt'
+$reemplazados = 0; $agregados = 0
+try {
+    New-Item -ItemType Directory -Path $Bdir -Force | Out-Null
+    Log "---------- Respaldo previo en $Bdir ----------"
+    $origLen = $Origen.TrimEnd('\').Length
+    $nuevosRel = New-Object System.Collections.ArrayList
+    foreach ($f in @(Get-ChildItem -LiteralPath $Origen -Recurse -Force -ErrorAction SilentlyContinue)) {
+        if ($f.PSIsContainer) { continue }
+        $rel  = $f.FullName.Substring($origLen).TrimStart('\')
+        $dest = Join-Path $Destino $rel
+        if (Test-Path -LiteralPath $dest) {
+            $bt = Join-Path $BkRep $rel
+            $btDir = Split-Path $bt -Parent
+            if (-not (Test-Path -LiteralPath $btDir)) { New-Item -ItemType Directory -Path $btDir -Force | Out-Null }
+            try { Copy-Item -LiteralPath $dest -Destination $bt -Force -ErrorAction Stop; $reemplazados++ }
+            catch { Log ("Aviso: no se pudo respaldar {0}: {1}" -f $dest, (Msg $_)) }
+        } else {
+            [void]$nuevosRel.Add($rel); $agregados++
+        }
+    }
+    if ($nuevosRel.Count -gt 0) { Set-Content -LiteralPath $BkAdd -Value $nuevosRel -Encoding UTF8 }
+    $manifest = @(
+        "Fecha      : $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')",
+        "Equipo     : $env:COMPUTERNAME",
+        "ZIP        : $($zipItem.FullName)",
+        "Destino    : $Destino",
+        "Reemplazados: $reemplazados",
+        "Agregados   : $agregados"
+    )
+    Set-Content -LiteralPath (Join-Path $Bdir 'manifest.txt') -Value $manifest -Encoding UTF8
+    if (-not (Test-Path $BackupRoot)) { New-Item -ItemType Directory -Path $BackupRoot -Force | Out-Null }
+    Set-Content -LiteralPath (Join-Path $BackupRoot '_ultimo.txt') -Value $BkId -Encoding UTF8
+    Log ("Respaldo listo: {0} archivo(s) reemplazado(s) guardado(s), {1} nuevo(s) anotado(s)." -f $reemplazados, $agregados)
+} catch {
+    Log "ERROR al respaldar: $(Msg $_). Se cancela el despliegue para no dejar la tienda sin respaldo."
+    Iniciar-Todo | Out-Null
+    exit 1
+}
+
+# ---------- 5. fusionar en el destino (robocopy /E /IS, sin borrar lo demás) ----------
 Log "---------- Copiando componentes a $Destino (reemplaza y agrega, no borra) ----------"
 $rcLog = Join-Path $LogDir ('robocopy_{0}.log' -f (Get-Date -Format 'yyyyMMdd_HHmmss'))
 # /E subcarpetas incl. vacías | /IS copia aunque sean iguales | sin /PURGE ni /MIR = no borra nada existente
 & robocopy.exe $Origen $Destino /E /IS /R:2 /W:3 /NP /NDL /NFL /LOG:$rcLog | Out-Null
 $rc = $LASTEXITCODE
-Log ("robocopy terminó con código {0} ({1})." -f $rc, $(if ($rc -lt 8) { 'OK' } else { 'con errores' }))
+Log ("robocopy termino con codigo {0} ({1})." -f $rc, $(if ($rc -lt 8) { 'OK' } else { 'con errores' }))
 if ($rc -ge 8) { $Errores++; Log "Revise $rcLog" }
 
-# ---------- 5. reiniciar servicios ----------
-Log '---------- Reiniciando servicios ----------'
-foreach ($n in $svcList) { Iniciar $n }
-
-# ---------- verificación ----------
-Start-Sleep -Seconds 4
-$Fallos = 0
-foreach ($n in $svcList) {
-    $svc = New-Object System.ServiceProcess.ServiceController($n)
-    try { $svc.Refresh() } catch { continue }
-    if ($svc.Status -eq 'Running') { Log "[$n] OK - EN EJECUCION" } else { Log "[$n] FALLO - Estado: $($svc.Status)"; $Fallos++ }
-}
+# ---------- 6. reiniciar servicios ----------
+Iniciar-Todo
+$Fallos = Verificar
 
 # limpieza de la carpeta temporal de extracción
 try { Remove-Item -LiteralPath $Extract -Recurse -Force -ErrorAction SilentlyContinue } catch {}
 
+$apps = Aviso-Reabrir
 Log "Log: $LogFile"
-if ($rc -ge 8)   { Log 'RESULTADO: ERROR al copiar los componentes.'; exit 1 }
-if ($Fallos -gt 0) { Log "RESULTADO: componentes copiados, pero $Fallos servicio(s) no quedaron en ejecución."; exit 1 }
-if ($Errores -gt 0) { Log "RESULTADO: despliegue completado con $Errores aviso(s)."; exit 0 }
-Log 'RESULTADO: COMPONENTES DESPLEGADOS Y SERVICIOS EN EJECUCION.'
+Log ("Respaldo para revertir: {0}" -f $Bdir)
+if ($rc -ge 8)     { Log ("RESULTADO: ERROR al copiar los componentes. Reabrir en tienda: {0}" -f $apps); exit 1 }
+if ($Fallos -gt 0) { Log ("RESULTADO: componentes copiados, pero {0} servicio(s) no quedaron en ejecucion. Reabrir en tienda: {1}" -f $Fallos, $apps); exit 1 }
+if ($Errores -gt 0) { Log ("RESULTADO: despliegue completado con {0} aviso(s). Reabrir en tienda: {1}" -f $Errores, $apps); exit 0 }
+Log ("RESULTADO: COMPONENTES DESPLEGADOS Y SERVICIOS EN EJECUCION. Reabrir en tienda: {0}" -f $apps)
 exit 0

@@ -26,7 +26,7 @@ $Cfg = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($CfgB64)) | C
 
 $RunId  = (Get-Date).ToString('yyyyMMdd-HHmmss') + '-' + ([guid]::NewGuid().ToString('N').Substring(0, 4))
 $Fecha  = (Get-Date).ToString('yyyy-MM-dd')
-$Acciones = @{ script = 'Ejecutar script'; copiar = 'Copiar archivo'; depurar = 'Depurar D:\Despliegues' }
+$Acciones = @{ script = 'Ejecutar script'; copiar = 'Copiar archivo'; depurar = 'Depurar D:\Despliegues'; desplegar = 'Desplegar componentes' }
 
 function Write-Titulo($t) { Write-Host ''; Write-Host ('=' * 78) -ForegroundColor DarkCyan; Write-Host "  $t" -ForegroundColor Cyan; Write-Host ('=' * 78) -ForegroundColor DarkCyan }
 
@@ -61,35 +61,60 @@ if ($Cfg.accion -eq 'script') {
     }
 }
 
-if ($Cfg.accion -eq 'copiar') {
-    $local = Join-Path $Here $Cfg.archivo.nombre
+# Resuelve un archivo que debe estar junto al ejecutor; si no, pide su ruta.
+function Resolve-Local([string]$nombre, [int64]$tamano) {
+    $local = Join-Path $Here $nombre
     if (-not (Test-Path -LiteralPath $local)) {
         Write-Host ''
-        Write-Host ("  No se encontró '{0}' junto al ejecutor." -f $Cfg.archivo.nombre) -ForegroundColor Yellow
-        $local = Read-Host '  Escriba la ruta completa del archivo a copiar'
-        $local = $local.Trim('"', ' ')
+        Write-Host ("  No se encontró '{0}' junto al ejecutor." -f $nombre) -ForegroundColor Yellow
+        $local = (Read-Host "  Escriba la ruta completa de '$nombre'").Trim('"', ' ')
         if (-not (Test-Path -LiteralPath $local)) { Write-Host '  Archivo no encontrado. Fin.' -ForegroundColor Red; Read-Host '  Enter para salir'; exit 1 }
     }
     $fi = Get-Item -LiteralPath $local
-    if ([int64]$Cfg.archivo.tamano -gt 0 -and $fi.Length -ne [int64]$Cfg.archivo.tamano) {
-        Write-Host ("  ATENCIÓN: el archivo mide {0:N0} bytes y en la web se eligió uno de {1:N0} bytes." -f $fi.Length, [int64]$Cfg.archivo.tamano) -ForegroundColor Yellow
+    if ($tamano -gt 0 -and $fi.Length -ne $tamano) {
+        Write-Host ("  ATENCIÓN: '{0}' mide {1:N0} bytes y en la web se eligió uno de {2:N0} bytes." -f $fi.Name, $fi.Length, $tamano) -ForegroundColor Yellow
         if ((Read-Host '  ¿Continuar con este archivo? (S/N)') -notmatch '^[sS]') { exit 1 }
     }
-    $Ctx.Local      = $fi.FullName
-    $Ctx.FileName   = $fi.Name
-    $Ctx.FileSize   = [int64]$fi.Length
-    $Ctx.Existe     = $Cfg.existe
-    $Ctx.DestRel    = $(if ($Cfg.destino -eq 'raiz') { '' } else { '\Despliegues' })
-    if ($Cfg.subcarpetaFecha) { $Ctx.DestRel = $Ctx.DestRel + '\' + $Fecha }
-    $Ctx.Hash = $null
-    if ($Cfg.verificarHash) {
-        Write-Host '  Calculando hash SHA256 del archivo local...'
-        $Ctx.Hash = (Get-FileHash -LiteralPath $fi.FullName -Algorithm SHA256).Hash
+    return $fi
+}
+
+if ($Cfg.accion -eq 'copiar') {
+    $Ctx.Existe  = $Cfg.existe
+    $Ctx.DestRel = $(switch ($Cfg.destino) { 'raiz' { '' } 'imagenes' { '\PixelPos\Imagen_Talones' } default { '\Despliegues' } })
+    if ($Cfg.subcarpetaFecha -and $Cfg.destino -ne 'imagenes') { $Ctx.DestRel = $Ctx.DestRel + '\' + $Fecha }
+    $arr = if ($Cfg.archivos) { @($Cfg.archivos) } elseif ($Cfg.archivo) { @($Cfg.archivo) } else { @() }
+    if ($arr.Count -eq 0) { Write-Host '  No hay archivos que copiar. Fin.' -ForegroundColor Red; Read-Host '  Enter para salir'; exit 1 }
+    $lista = New-Object System.Collections.ArrayList
+    foreach ($a in $arr) {
+        $fi = Resolve-Local $a.nombre ([int64]$a.tamano)
+        $h = $null
+        if ($Cfg.verificarHash) { Write-Host ("  Calculando hash SHA256 de {0}..." -f $fi.Name); $h = (Get-FileHash -LiteralPath $fi.FullName -Algorithm SHA256).Hash }
+        [void]$lista.Add(@{ Local = $fi.FullName; FileName = $fi.Name; FileSize = [int64]$fi.Length; Hash = $h })
     }
-    Write-Host ("  Archivo    : {0} ({1:N1} MB)" -f $fi.Name, ($fi.Length / 1MB))
-    Write-Host ("  Destino    : D:{0}\{1}" -f $Ctx.DestRel, $fi.Name)
+    $Ctx.Archivos = @($lista)
+    Write-Host ("  Archivos   : {0}" -f (($lista | ForEach-Object { $_.FileName }) -join ', '))
+    Write-Host ("  Destino    : D:{0}" -f $Ctx.DestRel)
     Write-Host ("  Si existe  : {0}" -f $Cfg.existe)
     if ($Ctx.DepurarAuto) { Write-Host ("  Depuración : al terminar, borrar en D:\Despliegues lo que tenga más de {0} días" -f $Ctx.DepurarDias) }
+}
+
+if ($Cfg.accion -eq 'desplegar') {
+    $Ctx.Modo        = [string]$Cfg.modo
+    $Ctx.Rollback    = [bool]$Cfg.rollback
+    $Ctx.DeployBytes = [Convert]::FromBase64String($Cfg.scriptDespliegue.b64)
+    $Ctx.DeployNombre = $Cfg.scriptDespliegue.nombre
+    if ($Ctx.Rollback) {
+        Write-Host '  Acción     : REVERTIR el último despliegue (rollback)' -ForegroundColor Yellow
+    } else {
+        $fi = Resolve-Local $Cfg.archivo.nombre ([int64]$Cfg.archivo.tamano)
+        $Ctx.Local = $fi.FullName; $Ctx.FileName = $fi.Name; $Ctx.FileSize = [int64]$fi.Length; $Ctx.Existe = 'sobrescribir'
+        $Ctx.DestRel = '\Despliegues\' + $Fecha
+        $Ctx.Hash = $null
+        if ($Cfg.verificarHash) { Write-Host '  Calculando hash SHA256 del .zip...'; $Ctx.Hash = (Get-FileHash -LiteralPath $fi.FullName -Algorithm SHA256).Hash }
+        Write-Host ("  Componentes: {0} ({1:N1} MB)" -f $fi.Name, ($fi.Length / 1MB))
+        Write-Host ("  Modo       : {0}" -f $(if ($Ctx.Modo -eq 'solo') { 'solo copiar el .zip' } else { 'copiar y ejecutar el despliegue' }))
+    }
+    Write-Host ("  Tiempo máx.: {0} s por tienda" -f $Ctx.Timeout)
 }
 
 if ($Cfg.accion -eq 'depurar') {
