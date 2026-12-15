@@ -243,7 +243,18 @@ function Invoke-Peticion($hc) {
         }
         '/api/progreso' { Send-Json $hc 200 (Get-Snapshot) }
         '/api/cancelar' {
-            if ($S.Ctx) { $S.Ctx.Cancelar = $true; Write-Host '  Cancelación solicitada: no se iniciarán más tiendas (las que están en curso terminan).' -ForegroundColor Yellow }
+            if ($S.Ctx) { $S.Ctx.Cancelar = $true; Write-Host '  Cancelación solicitada: se detienen los procesos en curso en las tiendas y no se inician más.' -ForegroundColor Yellow }
+            Send-Json $hc 200 @{ ok = $true }
+        }
+        '/api/liberar' {
+            # último recurso: deja libre el agente aunque alguna tienda no responda a la cancelación
+            if ($S.Ctx) { $S.Ctx.Cancelar = $true }
+            if ($S.Jobs) { foreach ($j in $S.Jobs) { if (-not $j.listo) { try { [void]$j.ps.BeginStop($null, $null) } catch {}; $j.listo = $true; $S.Hechos++ } } }
+            if ($S.Items) { foreach ($h in $S.Items) { if (-not $h.final) {
+                $h.estado = 'Cancelado'; $h.progreso = 100; $h.fin = (Get-Date).ToString('s')
+                $h.detalle = 'Liberado a la fuerza. Si el proceso sigue en la tienda, se limpia en la próxima ejecución.'; $h.final = $true } } }
+            $S.Pool = $null
+            Write-Host '  Agente liberado a la fuerza desde la web.' -ForegroundColor Yellow
             Send-Json $hc 200 @{ ok = $true }
         }
         default { Send-Json $hc 404 @{ error = 'Ruta no encontrada' } }

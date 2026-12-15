@@ -20,7 +20,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$Version = '2026.12.15'
+$Version = '2026.12.15.2030'
 $Origenes = @('https://nva-15.github.io', 'null')     # 'null' = web abierta como archivo local (index.html)
 
 $Base = $env:LOCALAPPDATA
@@ -239,19 +239,69 @@ $Worker = {
             }
 
             'script' {
-                $rel = '\Despliegues\_scripts\' + $ctx.RunId
+                $raizRel = '\Despliegues\_scripts'
+                $rel = $raizRel + '\' + $ctx.RunId
                 $stage = $unc + $rel
                 $stageLocal = 'D:' + $rel
+                $sufSvc = 0
+
+                # Lanza un comando en la tienda mediante un servicio temporal (como PsExec) y lo borra.
+                function Invoke-Remoto([string]$cmdLine) {
+                    $script:sufSvc++
+                    $svcN = 'DespliegueTmp_' + ($ctx.RunId -replace '\W', '') + '_' + ($ip -replace '\.', '') + '_' + $script:sufSvc
+                    $o = & sc.exe "\\$ip" create $svcN binPath= ('cmd.exe /c start /b ' + $cmdLine) start= demand 2>&1
+                    if ($LASTEXITCODE -ne 0) { return @{ ok = $false; txt = (($o | Out-String).Trim() -replace '\s+', ' '); svc = $null } }
+                    $o2 = & sc.exe "\\$ip" start $svcN 2>&1      # cmd no es un servicio real: el error 1053 es esperado
+                    return @{ ok = $true; txt = (($o2 | Out-String).Trim() -replace '\s+', ' '); svc = $svcN }
+                }
+                function Remove-Svc($n) { if ($n) { $null = & sc.exe "\\$ip" delete $n 2>&1 } }
+
+                # Detiene en la tienda los procesos lanzados desde D:\Despliegues\_scripts (y sus hijos).
+                #   modo 'actual'   : solo los de esta ejecución
+                #   modo 'anterior' : los de ejecuciones anteriores que quedaron pegadas
+                function Stop-Remoto([string]$modo) {
+                    $kr = Join-Path $stage 'kill.done'
+                    Remove-Item -LiteralPath $kr -Force -ErrorAction SilentlyContinue
+                    $r = Invoke-Remoto ('powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ' + $stageLocal + '\kill.ps1 -Modo ' + $modo + ' -RunId ' + $ctx.RunId)
+                    $lim = (Get-Date).AddSeconds(40)
+                    while (-not (Test-Path -LiteralPath $kr) -and (Get-Date) -lt $lim) { Start-Sleep -Seconds 1 }
+                    Remove-Svc $r.svc
+                    if (Test-Path -LiteralPath $kr) { return ([IO.File]::ReadAllText($kr)).Trim() }
+                    return 'no se confirmó la detención'
+                }
+
                 New-Item -ItemType Directory -Path $stage -Force | Out-Null
                 [IO.File]::WriteAllBytes((Join-Path $stage $ctx.ScriptNombre), $ctx.ScriptBytes)
+                $kill = @'
+param([string]$Modo = 'actual', [string]$RunId = '')
+$aqui = Split-Path -Parent $MyInvocation.MyCommand.Path
+$n = 0
+try {
+    $todos = @(Get-WmiObject Win32_Process)
+    if ($Modo -eq 'actual') {
+        $raices = @($todos | Where-Object { $_.CommandLine -and $_.CommandLine -like "*_scripts\$RunId\run.cmd*" })
+    } else {
+        $raices = @($todos | Where-Object { $_.CommandLine -and $_.CommandLine -like '*\Despliegues\_scripts\*' -and $_.CommandLine -notlike "*$RunId*" -and $_.ProcessId -ne $PID })
+    }
+    function Stop-Arbol($id) {
+        foreach ($h in @($todos | Where-Object { $_.ParentProcessId -eq $id })) { Stop-Arbol $h.ProcessId }
+        try { Stop-Process -Id $id -Force -ErrorAction Stop; $script:n++ } catch {}
+    }
+    foreach ($r in $raices) { Stop-Arbol $r.ProcessId }
+    $txt = "procesos detenidos: $n"
+} catch { $txt = 'error al detener: ' + $_.Exception.Message }
+[IO.File]::WriteAllText((Join-Path $aqui 'kill.done'), $txt)
+'@
+                [IO.File]::WriteAllText((Join-Path $stage 'kill.ps1'), $kill, [Text.Encoding]::ASCII)
                 if ($ctx.ScriptTipo -eq 'ps1') {
-                    $linea = 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $ctx.ScriptNombre + '" > "salida.log" 2>&1'
+                    $linea = 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $ctx.ScriptNombre + '" < nul > "salida.log" 2>&1'
                 } else {
-                    $linea = 'cmd.exe /c "' + $ctx.ScriptNombre + '" > "salida.log" 2>&1'
+                    $linea = 'cmd.exe /c "' + $ctx.ScriptNombre + '" < nul > "salida.log" 2>&1'
                 }
                 $run = @(
                     '@echo off',
                     ('cd /d "' + $stageLocal + '"'),
+                    '>"iniciado.txt" echo %DATE% %TIME%',
                     $linea,
                     '>"exitcode.tmp" echo %ERRORLEVEL%',
                     'move /y "exitcode.tmp" "exitcode.txt" >nul'
@@ -259,8 +309,26 @@ $Worker = {
                 [IO.File]::WriteAllText((Join-Path $stage 'run.cmd'), $run + "`r`n", [Text.Encoding]::ASCII)
                 $runLocal = $stageLocal + '\run.cmd'
 
-                St 'Ejecutando' ("Ejecutando $($ctx.ScriptNombre)")
-                $svc = $null; $job = $null
+                # limpieza de ejecuciones anteriores que quedaron pegadas (carpetas sin exitcode.txt o servicios temporales viejos)
+                $raizUnc = $unc + $raizRel
+                $viejas = @(Get-ChildItem -LiteralPath $raizUnc -Directory -Force -ErrorAction SilentlyContinue |
+                            Where-Object { $_.Name -ne $ctx.RunId -and -not (Test-Path -LiteralPath (Join-Path $_.FullName 'exitcode.txt')) })
+                $svcViejos = @()
+                if ($ctx.Metodo -ne 'winrm') {
+                    $q = & sc.exe "\\$ip" query type= service state= all 2>&1
+                    $svcViejos = @($q | ForEach-Object { if ("$_" -match 'SERVICE_NAME:\s*(DespliegueTmp_\S+)') { $Matches[1] } })
+                }
+                if ($viejas.Count -or $svcViejos.Count) {
+                    St 'Ejecutando' 'Limpiando una ejecución anterior que quedó pegada en esta tienda'
+                    $res = ''
+                    if ($viejas.Count -and $ctx.Metodo -ne 'winrm') { $res = Stop-Remoto 'anterior' }
+                    foreach ($sv in $svcViejos) { Remove-Svc $sv }
+                    foreach ($v in $viejas) { Remove-Item -LiteralPath $v.FullName -Recurse -Force -ErrorAction SilentlyContinue }
+                    $it.salida = "[Limpieza previa] carpetas: $($viejas.Count), servicios temporales: $($svcViejos.Count), $res`r`n"
+                }
+
+                St 'Ejecutando' ("Iniciando $($ctx.ScriptNombre)")
+                $svc = $null; $job = $null; $arranque = ''
                 if ($ctx.Metodo -eq 'winrm') {
                     if (-not (Test-Port $ip 5985 2500)) { Fin 'Sin conexión' 'Puerto 5985 (WinRM) cerrado. Use el método "Servicio temporal por SMB".'; return }
                     $c = $ctx.Creds[[int]($it.credencial -replace '\D', '') - 1]
@@ -271,19 +339,23 @@ $Worker = {
                         $job = Invoke-Command -ComputerName $ip -Credential $pc -ScriptBlock { param($p) & cmd.exe /c $p } -ArgumentList $runLocal -AsJob -ErrorAction Stop
                     } catch { Fin 'Falló' ('WinRM: ' + $_.Exception.Message); return }
                 } else {
-                    $svc = 'DespliegueTmp_' + ($ctx.RunId -replace '\W', '') + '_' + ($ip -replace '\.', '')
-                    $bin = 'cmd.exe /c start /b cmd.exe /c ' + $runLocal
-                    $o = & sc.exe "\\$ip" create $svc binPath= $bin start= demand 2>&1
-                    if ($LASTEXITCODE -ne 0) { Fin 'Falló' ('No se pudo crear el servicio temporal: ' + (($o | Out-String).Trim() -replace '\s+', ' ')); return }
-                    $null = & sc.exe "\\$ip" start $svc 2>&1   # cmd no es un servicio real: el error 1053 es esperado
+                    $r = Invoke-Remoto ('cmd.exe /c ' + $runLocal)
+                    if (-not $r.ok) { Fin 'Falló' ('No se pudo crear el servicio temporal en la tienda: ' + $r.txt); return }
+                    $svc = $r.svc; $arranque = $r.txt
                 }
 
                 $exitFile = Join-Path $stage 'exitcode.txt'
-                $limite = (Get-Date).AddSeconds($ctx.Timeout)
-                $seg = 0
+                $iniFile = Join-Path $stage 'iniciado.txt'
                 $logVivo = Join-Path $stage 'salida.log'
-                while (-not (Test-Path -LiteralPath $exitFile) -and (Get-Date) -lt $limite) {
+                $limite = (Get-Date).AddSeconds($ctx.Timeout)
+                $seg = 0; $motivo = ''
+                $previa = [string]$it.salida
+                while (-not (Test-Path -LiteralPath $exitFile)) {
                     Start-Sleep -Seconds 2; $seg += 2
+                    if ($ctx.Cancelar) { $motivo = 'cancelado'; break }
+                    if ((Get-Date) -ge $limite) { $motivo = 'tiempo'; break }
+                    if ($seg -ge 45 -and -not (Test-Path -LiteralPath $iniFile)) { $motivo = 'noinicio'; break }
+                    if ($job -and $job.State -eq 'Failed') { $motivo = 'winrm'; break }
                     # salida en vivo: lo que el script va imprimiendo se muestra mientras corre
                     $linea = ''
                     try {
@@ -291,34 +363,45 @@ $Worker = {
                             $fsv = [IO.File]::Open($logVivo, 'Open', 'Read', 'ReadWrite')
                             try { $bv = New-Object byte[] ([Math]::Min($fsv.Length, 200000)); [void]$fsv.Read($bv, 0, $bv.Length) } finally { $fsv.Close() }
                             $tv = Bytes-Text $bv
-                            $it.salida = $tv
+                            $it.salida = $previa + $tv
                             $linea = (($tv -split "`r?`n") | Where-Object { $_.Trim() } | Select-Object -Last 1)
                         }
                     } catch {}
-                    $it.detalle = "[$seg s] " + $(if ($linea) { $linea.Trim() } else { "Ejecutando $($ctx.ScriptNombre)" })
-                    if ($job -and $job.State -eq 'Failed') { break }
+                    $it.detalle = "[$seg s] " + $(if ($linea) { $linea.Trim() } elseif (Test-Path -LiteralPath $iniFile) { "Ejecutando $($ctx.ScriptNombre) (aún sin salida)" } else { 'Esperando que arranque en la tienda...' })
                 }
-                if ($svc) { $null = & sc.exe "\\$ip" delete $svc 2>&1 }
-                $salida = ''
-                $log = Join-Path $stage 'salida.log'
-                if (Test-Path -LiteralPath $log) { $salida = Bytes-Text ([IO.File]::ReadAllBytes($log)) }
-                if ($job) {
-                    if ($job.State -eq 'Failed') { $salida += "`r`n[WinRM] " + ($job.ChildJobs[0].JobStateInfo.Reason.Message) }
-                    Stop-Job $job -ErrorAction SilentlyContinue; Remove-Job $job -Force -ErrorAction SilentlyContinue
+
+                $detenido = ''
+                if ($motivo -and $motivo -ne 'noinicio') {
+                    St 'Ejecutando' 'Deteniendo el proceso en la tienda...'
+                    if ($job) { Stop-Job $job -ErrorAction SilentlyContinue; $detenido = 'sesión WinRM cerrada' }
+                    else { $detenido = Stop-Remoto 'actual' }
                 }
+                Remove-Svc $svc
+                if ($job) { Remove-Job $job -Force -ErrorAction SilentlyContinue }
+
+                $salida = $previa
+                if (Test-Path -LiteralPath $logVivo) { $salida += Bytes-Text ([IO.File]::ReadAllBytes($logVivo)) }
+                if ($job -and $motivo -eq 'winrm') { $salida += "`r`n[WinRM] " + ($job.ChildJobs[0].JobStateInfo.Reason.Message) }
                 if ($salida.Length -gt 20000) { $salida = $salida.Substring(0, 20000) + "`r`n[... salida recortada ...]" }
                 $it.salida = $salida
                 $ultimas = (($salida -split "`r?`n") | Where-Object { $_.Trim() } | Select-Object -Last 3) -join ' | '
 
-                if (-not (Test-Path -LiteralPath $exitFile)) {
-                    Fin 'Falló' ("Tiempo agotado ({0} s) o no se pudo iniciar. {1}" -f $ctx.Timeout, $ultimas)
-                } else {
+                if (Test-Path -LiteralPath $exitFile) {
                     $code = [int](([IO.File]::ReadAllText($exitFile)).Trim())
                     if (-not $ctx.Conservar) { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue }
                     $txt = "Código $code" + $(if ($ultimas) { ": $ultimas" } else { '' })
                     if ($code -eq 0) { Fin 'Completado' $txt }
                     elseif ($code -eq 2) { Fin 'No aplica' $txt }
                     else { Fin 'Falló' $txt }
+                } elseif ($motivo -eq 'cancelado') {
+                    Fin 'Cancelado' ("Cancelado por el usuario a los $seg s ($detenido). Última salida: $ultimas")
+                } elseif ($motivo -eq 'noinicio') {
+                    Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
+                    Fin 'Falló' ("El script no arrancó en la tienda en 45 s (servicio temporal: $arranque). Pruebe el método WinRM o revise antivirus/permisos.")
+                } elseif ($motivo -eq 'winrm') {
+                    Fin 'Falló' ("WinRM: $ultimas")
+                } else {
+                    Fin 'Falló' ("Tiempo agotado ({0} s): proceso detenido en la tienda ({1}). Última salida: {2}" -f $ctx.Timeout, $detenido, $ultimas)
                 }
             }
         }
@@ -499,7 +582,18 @@ function Invoke-Peticion($hc) {
         }
         '/api/progreso' { Send-Json $hc 200 (Get-Snapshot) }
         '/api/cancelar' {
-            if ($S.Ctx) { $S.Ctx.Cancelar = $true; Write-Host '  Cancelación solicitada: no se iniciarán más tiendas (las que están en curso terminan).' -ForegroundColor Yellow }
+            if ($S.Ctx) { $S.Ctx.Cancelar = $true; Write-Host '  Cancelación solicitada: se detienen los procesos en curso en las tiendas y no se inician más.' -ForegroundColor Yellow }
+            Send-Json $hc 200 @{ ok = $true }
+        }
+        '/api/liberar' {
+            # último recurso: deja libre el agente aunque alguna tienda no responda a la cancelación
+            if ($S.Ctx) { $S.Ctx.Cancelar = $true }
+            if ($S.Jobs) { foreach ($j in $S.Jobs) { if (-not $j.listo) { try { [void]$j.ps.BeginStop($null, $null) } catch {}; $j.listo = $true; $S.Hechos++ } } }
+            if ($S.Items) { foreach ($h in $S.Items) { if (-not $h.final) {
+                $h.estado = 'Cancelado'; $h.progreso = 100; $h.fin = (Get-Date).ToString('s')
+                $h.detalle = 'Liberado a la fuerza. Si el proceso sigue en la tienda, se limpia en la próxima ejecución.'; $h.final = $true } } }
+            $S.Pool = $null
+            Write-Host '  Agente liberado a la fuerza desde la web.' -ForegroundColor Yellow
             Send-Json $hc 200 @{ ok = $true }
         }
         default { Send-Json $hc 404 @{ error = 'Ruta no encontrada' } }

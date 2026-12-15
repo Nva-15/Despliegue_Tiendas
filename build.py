@@ -8,7 +8,7 @@ import base64, datetime, pathlib
 
 root = pathlib.Path(__file__).parent
 src = root / 'src'
-version = datetime.date.today().strftime('%Y.%m.%d')
+version = datetime.datetime.now().strftime('%Y.%m.%d.%H%M')
 
 worker = (src / 'worker.ps1').read_text(encoding='utf-8')
 

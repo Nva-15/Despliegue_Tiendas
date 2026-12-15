@@ -266,6 +266,7 @@
   <div id="tProgreso" class="hidden">
     <div class="row">
       <button class="danger hidden" id="btnCancelar" style="padding:7px 12px;font-size:13px">■ Cancelar ejecución</button>
+      <button class="danger hidden" id="btnLiberar" style="padding:7px 12px;font-size:13px" title="Use esto si después de cancelar alguna tienda sigue sin terminar">⚠ Forzar liberación del agente</button>
       <button class="sec" id="btnVigilar">Vigilar carpeta del ejecutor (en vivo)</button>
       <label class="btn sec" style="background:#fff;color:var(--blue);border:1px solid #b9cdee">Cargar resultado .json<input type="file" id="fRes" accept=".json" class="hidden"></label>
       <button class="sec" id="btnXlsx" disabled>Descargar informe (.xlsx)</button>
@@ -377,6 +378,7 @@ function cargarArchivo(file){
       const { out, hojas } = importar(wb);
       if (!out.length) { $('impAlert').innerHTML = `<div class="alert err">No se encontró ninguna hoja con columnas <b>Tienda</b> e <b>IP</b>.</div>`; return; }
       tiendas = out; sel = new Set();
+      guardarLista(file.name);
       const malas = out.filter(t => !t.ipOk).length, dups = out.filter(t => t.dup).length;
       $('impInfo').innerHTML = `<b>${out.length}</b> tiendas de <b>${esc(file.name)}</b>`;
       $('impAlert').innerHTML = `<div class="alert ok">Hojas leídas: ${esc(hojas.join(', '))}</div>` +
@@ -466,7 +468,21 @@ function render(){
   $('chkAll').checked = visEl.length > 0 && visEl.every(t => sel.has(t.id));
   updCount();
 }
-function updCount(){ const n = seleccionadas().length; $('selBtn').textContent = n; document.querySelectorAll('.selN').forEach(e => e.textContent = n); }
+function guardarLista(nombre){
+  try { localStorage.setItem('dt_lista', JSON.stringify({ nombre, fecha: new Date().toLocaleString('es'), tiendas })); } catch {}
+}
+function restaurarLista(){
+  try {
+    const d = JSON.parse(localStorage.getItem('dt_lista') || 'null');
+    if (!d || !d.tiendas?.length) return;
+    tiendas = d.tiendas;
+    sel = new Set(JSON.parse(localStorage.getItem('dt_sel') || '[]'));
+    $('impInfo').innerHTML = `<b>${tiendas.length}</b> tiendas de <b>${esc(d.nombre)}</b> <span class="muted">(importado ${esc(d.fecha)})</span>`;
+    $('btnLimpiar').disabled = false;
+  } catch {}
+}
+function updCount(){
+  try { localStorage.setItem('dt_sel', JSON.stringify([...sel])); } catch {} const n = seleccionadas().length; $('selBtn').textContent = n; document.querySelectorAll('.selN').forEach(e => e.textContent = n); }
 
 /* ------------------------------------------------------------------ acción */
 const val = name => document.querySelector(`input[name="${name}"]:checked`).value;
@@ -568,6 +584,7 @@ async function generar(lista, boxId){
 
 /* ------------------------------------------------------------------ agente local */
 const AGENTE = 'http://localhost:8765';
+const WEB_VERSION = '__VERSION__';
 const agente = { ping: false, ok: false, info: null, error: '', token: localStorage.getItem('dt_token') || '' };
 let pollTimer = null;
 
@@ -598,6 +615,8 @@ function renderAgente(){
     b.className = 'badge b-ok'; b.innerHTML = '<span class="dot"></span>Conectado';
     body.innerHTML = `<div class="small">Equipo <b>${esc(agente.info.equipo || '-')}</b> · credenciales: ${agente.info.usuarios.map(u => `<code>${esc(u)}</code>`).join(' → ')}
       ${agente.info.ocupado ? ' · <span class="badge b-blue">ejecutando</span>' : ''}</div>
+      ${(agente.info.version || '') < WEB_VERSION ? `<div class="alert err" style="margin-top:6px"><b>Hay una versión nueva del agente</b> (la suya: ${esc(agente.info.version)}).
+        Descargue de nuevo <a href="Agente.ps1" download>Agente.ps1</a>, reemplace el anterior, cierre la ventana del agente y vuelva a abrir Iniciar-Agente.cmd.</div>` : ''}
       <div class="row" style="margin-top:6px"><button class="danger" id="agDesv">Desvincular</button></div>`;
     $('agDesv').onclick = () => { agente.token = ''; localStorage.removeItem('dt_token'); checkAgente(); };
     return;
@@ -635,6 +654,7 @@ function startPoll(){
       const d = await api('/api/progreso');
       if (d.meta){ estado = d; renderProgreso(); $('vigInfo').innerHTML = `Ejecución del agente en <b>${esc(d.meta.equipo || '')}</b>${d.meta.terminado ? ' · finalizada. Informe también guardado en el PC del agente.' : ' · actualizando cada segundo'}`; }
       $('btnCancelar').classList.toggle('hidden', !d.meta || d.meta.terminado || d.meta.cancelado);
+      $('btnLiberar').classList.toggle('hidden', !d.meta || d.meta.terminado || !d.meta.cancelado);
       if (!d.meta || d.meta.terminado){ clearInterval(pollTimer); pollTimer = null; checkAgente(); }
     } catch {}
   };
@@ -737,7 +757,7 @@ const drop = $('drop');
 drop.ondragover = e => { e.preventDefault(); drop.classList.add('over'); };
 drop.ondragleave = () => drop.classList.remove('over');
 drop.ondrop = e => { e.preventDefault(); drop.classList.remove('over'); const f = e.dataTransfer.files[0]; if (f) cargarArchivo(f); };
-$('btnLimpiar').onclick = () => { tiendas = []; sel = new Set(); $('fXlsx').value = ''; $('impAlert').innerHTML = ''; $('btnLimpiar').disabled = true;
+$('btnLimpiar').onclick = () => { tiendas = []; sel = new Set(); localStorage.removeItem('dt_lista'); localStorage.removeItem('dt_sel'); $('fXlsx').value = ''; $('impAlert').innerHTML = ''; $('btnLimpiar').disabled = true;
   $('impInfo').innerHTML = 'Una hoja por marca (BB, CW, PP…). Columnas <b>Tienda</b> e <b>IP</b>; opcionales <b>Status Final</b> y <b>Observaciones</b>.'; render(); };
 ['fSimph','fInact','fBloq'].forEach(id => $(id).onchange = () => { pagT = 1; render(); });
 $('buscar').oninput = () => { pagT = 1; render(); };
@@ -755,8 +775,12 @@ $('fScript').onchange = e => { scriptSel = e.target.files[0] || null; $('scriptI
 $('fArchivo').onchange = e => { archivoSel = e.target.files[0] || null; $('archivoInfo').innerHTML = archivoSel ? `<b>${esc(archivoSel.name)}</b> · ${fmtMB(archivoSel.size)}. El ejecutor debe quedar en la <b>misma carpeta</b> que este archivo.` : ''; syncAccion(); };
 $('btnGenerar').onclick = () => generar(null, 'genAlertPs');
 $('btnEjecutar').onclick = () => ejecutar('genAlert');
+$('btnLiberar').onclick = async () => {
+  if (!confirm('Esto deja libre el agente aunque alguna tienda no haya respondido a la cancelación. ¿Continuar?')) return;
+  try { await api('/api/liberar', { method: 'POST' }); } catch (e) { alert(e.message); }
+};
 $('btnCancelar').onclick = async () => {
-  if (!confirm('¿Cancelar la ejecución? Las tiendas que ya están en curso terminarán; no se iniciarán más.')) return;
+  if (!confirm('¿Cancelar la ejecución? Se detienen los scripts que están corriendo en las tiendas y no se inician más.')) return;
   try { await api('/api/cancelar', { method: 'POST' }); $('btnCancelar').classList.add('hidden'); } catch (e) { alert(e.message); }
 };
 document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => {
@@ -796,7 +820,7 @@ $('btnReint').onclick = () => {
   if (!confirm(`El agente no está conectado. Se descargará un ejecutor .ps1 con la acción configurada a la izquierda para ${lista.length} tiendas no exitosas. ¿Continuar?`)) return;
   generar(lista, 'genAlertPs');
 };
-syncAccion(); render(); checkAgente(); setInterval(() => { if (!pollTimer) checkAgente(); }, 4000);
+restaurarLista(); syncAccion(); render(); checkAgente(); setInterval(() => { if (!pollTimer) checkAgente(); }, 4000);
 </script>
 </body>
 </html>
