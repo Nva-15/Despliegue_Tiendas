@@ -100,6 +100,11 @@
   .pager .pg button:disabled{color:#98a2b3}
   .pager select{padding:3px 6px}
   button.run{background:var(--ok);margin-top:8px;width:100%;padding:9px}
+  button.big.run{padding:12px;font-size:14.5px}
+  details.alt{margin-top:14px;border-top:1px solid var(--line);padding-top:10px}
+  details.alt summary{cursor:pointer;color:var(--muted);font-size:12.5px}
+  .ag-steps{margin:8px 0 0 18px;padding:0}.ag-steps li{margin:4px 0}
+  .dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:currentColor;margin-right:5px;vertical-align:middle}
   button.run:hover{background:#0d6a3c}
   .hidden{display:none!important}
   .sel-count{font-weight:700;color:var(--blue)}
@@ -110,6 +115,14 @@
 
 <!-- ======================================================= COLUMNA IZQUIERDA -->
 <div>
+  <div class="card" id="agCard">
+    <div class="row" style="justify-content:space-between">
+      <h2 style="margin:0"><span class="n">⚡</span>Agente local</h2>
+      <span class="badge" id="agBadge">Buscando…</span>
+    </div>
+    <div id="agBody" style="margin-top:8px"></div>
+  </div>
+
   <div class="card">
     <h2><span class="n">1</span>Importar listado de tiendas</h2>
     <div class="drop" id="drop">
@@ -150,7 +163,7 @@
         </div>
         <textarea class="console" id="txtCmd" spellcheck="false" placeholder="sc query APILocalService&#10;dir D:\Despliegues"></textarea>
         <button class="run" id="btnRunCmd">▶ Ejecutar comando en <span class="selN">0</span> tiendas</button>
-        <div class="hint">Atajo: <b>Ctrl + Enter</b>. Se descarga el ejecutor con este comando; córralo en un PC de la red.</div>
+        <div class="hint">Atajo: <b>Ctrl + Enter</b>. Se ejecuta en las tiendas marcadas a través del agente.</div>
         <div id="runAlert"></div>
       </div>
       <h3>Opciones de ejecución</h3>
@@ -194,15 +207,23 @@
   </div>
 
   <div class="card">
-    <h2><span class="n">3</span>Credenciales y ejecución</h2>
+    <h2><span class="n">3</span>Ejecutar</h2>
     <div class="kv">
-      <span>Usuario 1</span><input type="text" id="u1" value=".\administrador">
-      <span>Usuario 2</span><input type="text" id="u2" value=".\caja">
       <span>En paralelo</span><span><input type="number" id="paralelo" value="5" min="1" max="30"> tiendas a la vez</span>
     </div>
-    <div class="hint">Las contraseñas <b>no</b> se escriben aquí: el ejecutor las pide al iniciar y no las guarda. Se prueban en orden y el informe indica cuál funcionó.</div>
-    <div style="margin-top:14px"><button class="big" id="btnGenerar">Generar ejecutor (<span id="selBtn">0</span> tiendas)</button></div>
+    <div class="hint" id="credHint">Credenciales: las guardadas en el agente. Primero <code>.\administrador</code>; si falla, <code>.\caja</code>.</div>
+    <button class="big run" id="btnEjecutar">▶ Ejecutar en <span class="selN">0</span> tiendas</button>
     <div id="genAlert"></div>
+    <details class="alt">
+      <summary>Sin agente: descargar ejecutor .ps1 para correrlo a mano</summary>
+      <div class="kv" style="margin-top:8px">
+        <span>Usuario 1</span><input type="text" id="u1" value=".\administrador">
+        <span>Usuario 2</span><input type="text" id="u2" value=".\caja">
+      </div>
+      <div class="hint">El ejecutor pide las contraseñas al iniciar y no las guarda.</div>
+      <button class="sec" id="btnGenerar" style="margin-top:8px">Descargar ejecutor (<span id="selBtn">0</span> tiendas)</button>
+      <div id="genAlertPs"></div>
+    </details>
   </div>
 </div>
 
@@ -244,12 +265,13 @@
   <!-- PROGRESO -->
   <div id="tProgreso" class="hidden">
     <div class="row">
+      <button class="danger hidden" id="btnCancelar" style="padding:7px 12px;font-size:13px">■ Cancelar ejecución</button>
       <button class="sec" id="btnVigilar">Vigilar carpeta del ejecutor (en vivo)</button>
       <label class="btn sec" style="background:#fff;color:var(--blue);border:1px solid #b9cdee">Cargar resultado .json<input type="file" id="fRes" accept=".json" class="hidden"></label>
       <button class="sec" id="btnXlsx" disabled>Descargar informe (.xlsx)</button>
       <button class="sec" id="btnReint" disabled>Reintentar no exitosas</button>
     </div>
-    <div class="hint" id="vigInfo">Elija la carpeta donde ejecuta el <code>.ps1</code>: la web lee <code>estado.json</code> cada segundo (Edge o Chrome).</div>
+    <div class="hint" id="vigInfo">Con el agente, el progreso aparece aquí solo. Si usó el ejecutor .ps1 a mano: <i>Vigilar carpeta</i> o <i>Cargar resultado</i>.</div>
     <div id="progUI" class="hidden">
       <div class="row" style="justify-content:space-between;margin-top:14px">
         <b id="progTitulo"></b><b id="progPct">0%</b>
@@ -265,7 +287,7 @@
       </div>
       <div class="pager" id="pagerP"></div>
     </div>
-    <div id="progEmpty" class="empty">Aún no hay ejecución que mostrar.<br>Genere el ejecutor, córralo y luego vigile su carpeta o cargue el resultado.</div>
+    <div id="progEmpty" class="empty">Aún no hay ejecución que mostrar.<br>Seleccione tiendas, elija la acción y pulse <b>▶ Ejecutar</b>.</div>
   </div>
 </div>
 </div>
@@ -486,11 +508,8 @@ async function prepararScript(){
   return { nombre: safeName(scriptSel.name), tipo: ps1 ? 'ps1' : 'bat', origen: 'archivo', bytes };
 }
 
-async function generar(lista, boxId){
-  ['genAlert','runAlert','runAlertF'].forEach(id => $(id).innerHTML = '');
-  const box = $(boxId || 'genAlert');
-  try {
-    lista = lista || seleccionadas();
+const ALERTAS = ['genAlert','genAlertPs','runAlert','runAlertF'];
+async function buildCfg(lista){
     if (!lista.length) throw new Error('No hay tiendas seleccionadas.');
     const accion = val('accion');
     const usuarios = [$('u1').value.trim(), $('u2').value.trim()].filter(Boolean);
@@ -520,6 +539,16 @@ async function generar(lista, boxId){
       cfg.depurar = { auto: false, dias: Math.max(1, +$('depDias').value || 30), simular: $('simular').checked };
       sufijo = cfg.depurar.simular ? 'depurar_simulacion' : 'depurar';
     }
+    return { cfg, sufijo };
+}
+
+async function generar(lista, boxId){
+  ALERTAS.forEach(id => $(id).innerHTML = '');
+  const box = $(boxId || 'genAlertPs');
+  try {
+    lista = lista || seleccionadas();
+    const { cfg, sufijo } = await buildCfg(lista);
+    const accion = cfg.accion;
     const stamp = new Date().toISOString().slice(0,16).replace(/[-:T]/g, '');
     const nombre = safeName(`Ejecutar_${sufijo}_${stamp}.ps1`);
     const plantilla = new TextDecoder().decode(Uint8Array.from(atob(EJECUTOR_B64), c => c.charCodeAt(0)));
@@ -537,8 +566,121 @@ async function generar(lista, boxId){
   } catch (err) { box.innerHTML = `<div class="alert err">${esc(err.message)}</div>`; }
 }
 
+/* ------------------------------------------------------------------ agente local */
+const AGENTE = 'http://localhost:8765';
+const agente = { ping: false, ok: false, info: null, error: '', token: localStorage.getItem('dt_token') || '' };
+let pollTimer = null;
+
+async function api(ruta, opts = {}){
+  const r = await fetch(AGENTE + ruta, { ...opts, headers: { 'X-Token': agente.token, ...(opts.body ? {'Content-Type':'application/json'} : {}), ...(opts.headers || {}) } });
+  let d = {}; try { d = await r.json(); } catch {}
+  if (!r.ok) { const e = new Error(d.error || `Error ${r.status}`); e.status = r.status; throw e; }
+  return d;
+}
+
+async function checkAgente(){
+  try {
+    const r = await fetch(AGENTE + '/api/ping', { signal: AbortSignal.timeout(2500) });
+    agente.ping = (await r.json()).app === 'DespliegueTiendas';
+  } catch { agente.ping = false; }
+  agente.ok = false; agente.error = '';
+  if (agente.ping && agente.token){
+    try { agente.info = await api('/api/estado'); agente.ok = true; }
+    catch (e) { agente.error = e.status === 401 ? 'El código no coincide con el del agente.' : e.message; }
+  }
+  renderAgente();
+  if (agente.ok && agente.info.ocupado && !pollTimer) startPoll();
+}
+
+function renderAgente(){
+  const b = $('agBadge'), body = $('agBody');
+  if (agente.ok){
+    b.className = 'badge b-ok'; b.innerHTML = '<span class="dot"></span>Conectado';
+    body.innerHTML = `<div class="small">Equipo <b>${esc(agente.info.equipo || '-')}</b> · credenciales: ${agente.info.usuarios.map(u => `<code>${esc(u)}</code>`).join(' → ')}
+      ${agente.info.ocupado ? ' · <span class="badge b-blue">ejecutando</span>' : ''}</div>
+      <div class="row" style="margin-top:6px"><button class="danger" id="agDesv">Desvincular</button></div>`;
+    $('agDesv').onclick = () => { agente.token = ''; localStorage.removeItem('dt_token'); checkAgente(); };
+    return;
+  }
+  if (agente.ping){
+    b.className = 'badge b-warn'; b.textContent = 'Sin vincular';
+    body.innerHTML = `<div class="small">Agente detectado. Pegue el <b>código de vinculación</b> que muestra su ventana:</div>
+      <div class="row" style="margin-top:6px"><input type="text" id="agCod" placeholder="XXXX-XXXX-XXXX" style="flex:1;font-family:Consolas,monospace" value="${esc(agente.token)}"><button id="agVinc">Vincular</button></div>
+      ${agente.error ? `<div class="alert err">${esc(agente.error)}</div>` : ''}`;
+    $('agVinc').onclick = () => { agente.token = $('agCod').value.trim().toUpperCase(); localStorage.setItem('dt_token', agente.token); checkAgente(); };
+    $('agCod').onkeydown = e => { if (e.key === 'Enter') $('agVinc').click(); };
+    return;
+  }
+  b.className = 'badge'; b.textContent = 'No detectado';
+  body.innerHTML = `<div class="small">El agente es el que ejecuta en las tiendas. Se abre en <b>este PC</b> (con la VPN) y se deja abierto.</div>
+    <ol class="ag-steps small">
+      <li>Descargue <a href="Agente.ps1" download>Agente.ps1</a> y <a href="Iniciar-Agente.cmd" download>Iniciar-Agente.cmd</a> en la misma carpeta.</li>
+      <li>Doble clic en <b>Iniciar-Agente.cmd</b>. La primera vez pide las contraseñas de administrador y caja.</li>
+      <li>Copie el código de vinculación que muestra y péguelo aquí.</li>
+    </ol>
+    <div class="hint">Si el navegador pregunta por acceso a la <b>red local</b> o <b>dispositivos locales</b>, pulse <b>Permitir</b>.</div>
+    <div class="row" style="margin-top:6px"><button class="sec" id="agRetry">Reintentar</button></div>`;
+  $('agRetry').onclick = checkAgente;
+}
+
+function showTab(id){
+  document.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('on', x.dataset.tab === id));
+  ['tTiendas','tProgreso'].forEach(t => $(t).classList.toggle('hidden', t !== id));
+}
+
+function startPoll(){
+  if (pollTimer) return;
+  const tick = async () => {
+    try {
+      const d = await api('/api/progreso');
+      if (d.meta){ estado = d; renderProgreso(); $('vigInfo').innerHTML = `Ejecución del agente en <b>${esc(d.meta.equipo || '')}</b>${d.meta.terminado ? ' · finalizada. Informe también guardado en el PC del agente.' : ' · actualizando cada segundo'}`; }
+      $('btnCancelar').classList.toggle('hidden', !d.meta || d.meta.terminado || d.meta.cancelado);
+      if (!d.meta || d.meta.terminado){ clearInterval(pollTimer); pollTimer = null; checkAgente(); }
+    } catch {}
+  };
+  tick(); pollTimer = setInterval(tick, 1000);
+}
+
+function subirArchivo(file, box){
+  return new Promise((ok, fail) => {
+    const x = new XMLHttpRequest();
+    x.open('POST', AGENTE + '/api/subir');
+    x.setRequestHeader('X-Token', agente.token);
+    x.setRequestHeader('X-Nombre', encodeURIComponent(file.name));
+    x.upload.onprogress = e => { if (e.lengthComputable) box.innerHTML = `<div class="alert info">Enviando <b>${esc(file.name)}</b> al agente… ${Math.round(100 * e.loaded / e.total)}%</div>`; };
+    x.onload = () => { let d = {}; try { d = JSON.parse(x.responseText); } catch {} x.status === 200 ? ok(d) : fail(new Error(d.error || `Error ${x.status} al enviar el archivo`)); };
+    x.onerror = () => fail(new Error('No se pudo enviar el archivo al agente.'));
+    x.send(file);
+  });
+}
+
+async function ejecutar(boxId, lista){
+  ALERTAS.forEach(id => $(id).innerHTML = '');
+  const box = $(boxId || 'genAlert');
+  try {
+    await checkAgente();
+    if (!agente.ok) throw new Error(agente.ping
+      ? 'Vincule el agente: pegue el código que muestra su ventana (arriba, en "Agente local").'
+      : 'El agente local no está abierto. Ábralo con Iniciar-Agente.cmd (arriba, en "Agente local").');
+    if (agente.info.ocupado) throw new Error('El agente ya está ejecutando una tarea. Espere a que termine o cancélela en Progreso.');
+    lista = lista || seleccionadas();
+    const { cfg } = await buildCfg(lista);
+    const que = cfg.accion === 'script' ? `ejecutar ${cfg.script.origen === 'consola' ? 'el comando' : cfg.script.nombre}`
+      : cfg.accion === 'copiar' ? `copiar ${cfg.archivo.nombre} a ${cfg.destino === 'raiz' ? 'D:\\' : 'D:\\Despliegues'}`
+      : (cfg.depurar.simular ? 'SIMULAR la depuración de' : 'DEPURAR') + ` D:\\Despliegues (> ${cfg.depurar.dias} días)`;
+    const marcas = Object.entries(lista.reduce((a, t) => (a[t.marca] = (a[t.marca] || 0) + 1, a), {})).map(([m, n]) => `${m}: ${n}`).join(', ');
+    if (!confirm(`Se va a ${que} en ${lista.length} tiendas.\n${marcas}\n\n¿Continuar?`)) return;
+    if (cfg.accion === 'copiar') await subirArchivo(archivoSel, box);
+    box.innerHTML = '<div class="alert info">Enviando la orden al agente…</div>';
+    await api('/api/ejecutar', { method: 'POST', body: JSON.stringify(cfg) });
+    box.innerHTML = `<div class="alert ok"><b>En ejecución</b> en ${lista.length} tiendas. Vea el avance en <b>Progreso de ejecución</b>.</div>`;
+    filtroEstado = null; pagP = 1; estado = null;
+    showTab('tProgreso'); startPoll();
+  } catch (err) { box.innerHTML = `<div class="alert err">${esc(err.message)}</div>`; }
+}
+
 /* ------------------------------------------------------------------ progreso */
-const FINALES = ['Completado','Omitido','No aplica','Falló','Sin conexión','Credenciales inválidas'];
+const FINALES = ['Completado','Omitido','No aplica','Falló','Sin conexión','Credenciales inválidas','Cancelado'];
 function badgeEstado(e){
   const cls = {Completado:'b-ok','Falló':'b-err','Sin conexión':'b-vio','Credenciales inválidas':'b-vio',Omitido:'b-warn','No aplica':'b-warn',Pendiente:''}[e] ?? 'b-blue';
   return `<span class="badge ${cls}">${esc(e)}</span>`;
@@ -555,7 +697,7 @@ function renderProgreso(){
   const term = m.terminado || fin === it.length;
   $('progSub').textContent = `${term ? 'Finalizado' : 'En curso'} · id ${m.runId || '-'} · equipo ${m.equipo || '-'} · actualizado ${(m.actualizado || '').replace('T',' ')}`;
   $('progBadge').textContent = term ? 'Completado' : 'En curso'; $('progBadge').className = 'badge ' + (term ? 'b-ok' : 'b-blue');
-  const orden = ['Completado','Falló','Sin conexión','Credenciales inválidas','Omitido','No aplica'];
+  const orden = ['Completado','Falló','Sin conexión','Credenciales inválidas','Omitido','No aplica','Cancelado'];
   const otros = Object.keys(cuenta).filter(k => !orden.includes(k));
   $('stats').innerHTML = [...orden.filter(k => cuenta[k]), ...otros].map(k =>
     `<div class="stat ${filtroEstado===k?'on':''}" data-k="${esc(k)}"><b>${cuenta[k]}</b>${badgeEstado(k)}</div>`).join('');
@@ -569,7 +711,7 @@ function renderProgreso(){
       <td class="ip">${esc(x.ip)}</td><td>${x.sistema === 'SIMPHONY' ? '<span class="badge b-vio">SIMPHONY</span>' : '<span class="badge b-blue">PIXEL</span>'}</td>
       <td>${badgeEstado(x.estado)}${!FINALES.includes(x.estado) && x.progreso ? `<div class="mini"><div style="width:${x.progreso}%"></div></div>` : ''}</td>
       <td class="small">${esc(x.credencial)}</td><td class="small">${esc(x.detalle)}</td></tr>
-    <tr class="det ${abiertos.has(String(i)) ? '' : 'hidden'}" data-i="${i}"><td colspan="6">
+    <tr class="det ${abiertos.has(String(i)) || (x.estado === 'Ejecutando' && x.salida) ? '' : 'hidden'}" data-i="${i}"><td colspan="6">
       <div class="small muted">Inicio ${esc(x.inicio)} · Fin ${esc(x.fin)}</div>${x.salida ? `<pre class="out">${esc(x.salida)}</pre>` : '<div class="small muted">Sin salida registrada.</div>'}</td></tr>`).join('');
   $('tbProg').querySelectorAll('tr.click').forEach(r => r.onclick = () => r.nextElementSibling.classList.toggle('hidden'));
   $('btnXlsx').disabled = false;
@@ -604,14 +746,19 @@ $('btnNada').onclick = () => { visibles().forEach(t => sel.delete(t.id)); render
 $('chkAll').onchange = e => {
   const pg = visibles().slice((pagT - 1) * tamPag, pagT * tamPag);
   pg.filter(t => !elegible(t)).forEach(t => e.target.checked ? sel.add(t.id) : sel.delete(t.id)); render(); };
-$('btnRunCmd').onclick = () => generar(null, 'runAlert');
-$('btnRunFile').onclick = () => generar(null, 'runAlertF');
-$('txtCmd').onkeydown = e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); generar(null, 'runAlert'); } };
+$('btnRunCmd').onclick = () => ejecutar('runAlert');
+$('btnRunFile').onclick = () => ejecutar('runAlertF');
+$('txtCmd').onkeydown = e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); ejecutar('runAlert'); } };
 document.querySelectorAll('input[name=accion],input[name=origen],input[name=destino]').forEach(r => r.onchange = syncAccion);
 $('subFecha').onchange = syncAccion;
 $('fScript').onchange = e => { scriptSel = e.target.files[0] || null; $('scriptInfo').innerHTML = scriptSel ? `<b>${esc(scriptSel.name)}</b> · ${scriptSel.size.toLocaleString('es')} bytes` : 'El script se incrusta en el ejecutor y se lanza en cada tienda.'; };
 $('fArchivo').onchange = e => { archivoSel = e.target.files[0] || null; $('archivoInfo').innerHTML = archivoSel ? `<b>${esc(archivoSel.name)}</b> · ${fmtMB(archivoSel.size)}. El ejecutor debe quedar en la <b>misma carpeta</b> que este archivo.` : ''; syncAccion(); };
-$('btnGenerar').onclick = () => generar();
+$('btnGenerar').onclick = () => generar(null, 'genAlertPs');
+$('btnEjecutar').onclick = () => ejecutar('genAlert');
+$('btnCancelar').onclick = async () => {
+  if (!confirm('¿Cancelar la ejecución? Las tiendas que ya están en curso terminarán; no se iniciarán más.')) return;
+  try { await api('/api/cancelar', { method: 'POST' }); $('btnCancelar').classList.add('hidden'); } catch (e) { alert(e.message); }
+};
 document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => {
   document.querySelectorAll('.tabs button').forEach(x => x.classList.toggle('on', x === b));
   ['tTiendas','tProgreso'].forEach(id => $(id).classList.toggle('hidden', id !== b.dataset.tab));
@@ -645,11 +792,11 @@ $('btnXlsx').onclick = () => {
 $('btnReint').onclick = () => {
   const malas = estado.items.filter(x => !['Completado','Omitido','No aplica'].includes(x.estado));
   const lista = malas.map(x => ({ marca: x.marca, codigo: x.codigo, tienda: x.tienda, ip: x.ip, sistema: x.sistema }));
-  if (!confirm(`Se generará un ejecutor con la acción y opciones configuradas ahora a la izquierda para ${lista.length} tiendas no exitosas. ¿Continuar?`)) return;
-  generar(lista);
-  document.querySelector('.tabs button[data-tab=tProgreso]').scrollIntoView();
+  if (agente.ok) { ejecutar('genAlert', lista); return; }
+  if (!confirm(`El agente no está conectado. Se descargará un ejecutor .ps1 con la acción configurada a la izquierda para ${lista.length} tiendas no exitosas. ¿Continuar?`)) return;
+  generar(lista, 'genAlertPs');
 };
-syncAccion(); render();
+syncAccion(); render(); checkAgente(); setInterval(() => { if (!pollTimer) checkAgente(); }, 4000);
 </script>
 </body>
 </html>

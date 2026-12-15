@@ -1,0 +1,285 @@
+#requires -Version 5.1
+<#
+  AGENTE LOCAL - DESPLIEGUE EN TIENDAS
+  Se abre en el PC conectado a la red de tiendas (VPN) y recibe las órdenes de la web
+  https://nva-15.github.io/Despliegue_Tiendas/ para ejecutarlas en las tiendas marcadas.
+
+  Inicio:  doble clic en Iniciar-Agente.cmd
+     o     powershell -ExecutionPolicy Bypass -File .\Agente.ps1
+  Cambiar contraseñas guardadas:
+           powershell -ExecutionPolicy Bypass -File .\Agente.ps1 -CambiarCredenciales
+
+  Seguridad:
+   - Solo escucha en este PC (http://localhost:8765), no es accesible desde la red.
+   - Solo acepta órdenes de la web autorizada y con el código de vinculación.
+   - Las contraseñas se guardan cifradas con Windows (DPAPI): solo su usuario en este PC puede leerlas.
+#>
+param(
+    [switch]$CambiarCredenciales,
+    [int]$Puerto = 8765
+)
+
+$ErrorActionPreference = 'Stop'
+$Version = '__VERSION__'
+$Origenes = @('https://nva-15.github.io', 'null')     # 'null' = web abierta como archivo local (index.html)
+
+$Base = $env:LOCALAPPDATA
+if (-not $Base) { $Base = Join-Path $HOME '.local' }
+$Dir = Join-Path $Base 'DespliegueTiendas'
+$DirArch = Join-Path $Dir 'archivos'
+$DirRes  = Join-Path $Dir 'resultados'
+foreach ($d in @($Dir, $DirArch, $DirRes)) { if (-not (Test-Path $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null } }
+
+function Write-Titulo($t) { Write-Host ''; Write-Host ('=' * 78) -ForegroundColor DarkCyan; Write-Host "  $t" -ForegroundColor Cyan; Write-Host ('=' * 78) -ForegroundColor DarkCyan }
+try { $Host.UI.RawUI.WindowTitle = 'Agente Despliegue Tiendas' } catch {}
+
+Write-Titulo "AGENTE DESPLIEGUE EN TIENDAS  v$Version"
+
+# ---------------------------------------------------------------- código de vinculación
+$CfgPath = Join-Path $Dir 'agente.json'
+$Conf = $null
+if (Test-Path $CfgPath) { try { $Conf = Get-Content $CfgPath -Raw | ConvertFrom-Json } catch { $Conf = $null } }
+if (-not $Conf -or -not $Conf.token) {
+    $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
+    $b = New-Object byte[] 6; $rng.GetBytes($b)
+    $hex = ([BitConverter]::ToString($b) -replace '-', '').ToUpper()
+    $Conf = [pscustomobject]@{ token = ($hex.Substring(0, 4) + '-' + $hex.Substring(4, 4) + '-' + $hex.Substring(8, 4)); usuarios = @('.\administrador', '.\caja') }
+    $Conf | ConvertTo-Json | Set-Content -Path $CfgPath -Encoding UTF8
+}
+$Token = $Conf.token
+
+# ---------------------------------------------------------------- credenciales (cifradas con DPAPI)
+$Creds = New-Object System.Collections.ArrayList
+$i = 0
+foreach ($u in @($Conf.usuarios)) {
+    $i++
+    $p = Join-Path $Dir ("credencial$i.xml")
+    $c = $null
+    if ((Test-Path $p) -and -not $CambiarCredenciales) { try { $c = Import-Clixml $p } catch { $c = $null } }
+    if (-not $c) {
+        Write-Host ("  Ingrese la contraseña de {0} (credencial {1}{2})." -f $u, $i, $(if ($i -eq 1) { ', preferida' } else { ', se usa si la 1 falla' })) -ForegroundColor Yellow
+        try { $c = Get-Credential -UserName $u -Message ("Credencial {0} para las tiendas" -f $i) } catch { $c = $null }
+        if ($c) { $c | Export-Clixml -Path $p; Write-Host '  Guardada cifrada para su usuario de Windows.' -ForegroundColor DarkGray }
+    }
+    if ($c) { [void]$Creds.Add($c) }
+}
+if ($Creds.Count -eq 0) { Write-Host '  No hay credenciales. El agente no puede trabajar.' -ForegroundColor Red; Read-Host '  Enter para salir'; exit 1 }
+
+# ---------------------------------------------------------------- utilidades nativas
+if (-not ('DT.Native' -as [type])) {
+    Add-Type -Namespace DT -Name Native -MemberDefinition @'
+[DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+public static extern bool GetDiskFreeSpaceEx(string lpDirectoryName, out ulong lpFreeBytesAvailable, out ulong lpTotalNumberOfBytes, out ulong lpTotalNumberOfFreeBytes);
+'@
+}
+
+#__WORKER__
+
+# ---------------------------------------------------------------- estado del trabajo en curso
+$Acciones = @{ script = 'Ejecutar script'; copiar = 'Copiar archivo'; depurar = 'Depurar D:\Despliegues' }
+$S = @{ Items = $null; Ctx = $null; Pool = $null; Jobs = $null; Meta = $null; Guardado = $true; Hechos = 0 }
+$Colores = @{ 'Completado' = 'Green'; 'Omitido' = 'DarkYellow'; 'No aplica' = 'DarkYellow'; 'Falló' = 'Red'; 'Sin conexión' = 'Magenta'; 'Credenciales inválidas' = 'Magenta'; 'Cancelado' = 'DarkGray' }
+
+function Test-Ocupado { return ($S.Items -and @($S.Items | Where-Object { -not $_.final }).Count -gt 0) }
+
+function Get-Snapshot {
+    if (-not $S.Items) { return @{ meta = $null; items = @() } }
+    $ocupado = Test-Ocupado      # antes de copiar los estados: así 'terminado' nunca llega con estados viejos
+    $snap = @()
+    foreach ($h in $S.Items) { $snap += [ordered]@{
+        marca = $h.marca; codigo = $h.codigo; tienda = $h.tienda; ip = $h.ip; sistema = $h.sistema
+        estado = $h.estado; detalle = $h.detalle; credencial = $h.credencial; progreso = $h.progreso
+        inicio = $h.inicio; fin = $h.fin; salida = $h.salida } }
+    $m = $S.Meta
+    $m.actualizado = (Get-Date).ToString('s')
+    $m.terminado = -not $ocupado
+    $m.cancelado = [bool]$S.Ctx.Cancelar
+    return [ordered]@{ meta = $m; items = $snap }
+}
+
+function Start-Trabajo($cfg) {
+    $ctx = [hashtable]::Synchronized(@{})
+    $runId = (Get-Date).ToString('yyyyMMdd-HHmmss') + '-' + ([guid]::NewGuid().ToString('N').Substring(0, 4))
+    $ctx.Accion = $cfg.accion; $ctx.RunId = $runId; $ctx.Fecha = (Get-Date).ToString('yyyy-MM-dd')
+    $ctx.Timeout = [int]$cfg.timeoutSeg; $ctx.Metodo = $cfg.metodo; $ctx.Conservar = [bool]$cfg.conservar
+    $ctx.DepurarDias = [int]$cfg.depurar.dias; $ctx.DepurarSimular = [bool]$cfg.depurar.simular; $ctx.DepurarAuto = [bool]$cfg.depurar.auto
+    $ctx.Creds = $Creds.ToArray(); $ctx.Cancelar = $false
+    $desc = $Acciones[$cfg.accion]
+    if ($cfg.accion -eq 'script') {
+        $ctx.ScriptNombre = $cfg.script.nombre; $ctx.ScriptTipo = $cfg.script.tipo
+        $ctx.ScriptBytes = [Convert]::FromBase64String($cfg.script.b64)
+        $desc += ': ' + $cfg.script.nombre
+    } elseif ($cfg.accion -eq 'copiar') {
+        $local = Join-Path $DirArch ([IO.Path]::GetFileName($cfg.archivo.nombre))
+        if (-not (Test-Path -LiteralPath $local)) { throw "El archivo '$($cfg.archivo.nombre)' no se subió al agente." }
+        $fi = Get-Item -LiteralPath $local
+        if ($fi.Length -ne [int64]$cfg.archivo.tamano) { throw "El archivo recibido está incompleto ($($fi.Length) de $($cfg.archivo.tamano) bytes)." }
+        $ctx.Local = $fi.FullName; $ctx.FileName = $fi.Name; $ctx.FileSize = [int64]$fi.Length; $ctx.Existe = $cfg.existe
+        $ctx.DestRel = $(if ($cfg.destino -eq 'raiz') { '' } else { '\Despliegues' })
+        if ($cfg.subcarpetaFecha) { $ctx.DestRel += '\' + $ctx.Fecha }
+        $ctx.Hash = $null
+        if ($cfg.verificarHash) { $ctx.Hash = (Get-FileHash -LiteralPath $fi.FullName -Algorithm SHA256).Hash }
+        $desc += ': ' + $fi.Name + ' -> D:' + $ctx.DestRel
+    } elseif ($cfg.accion -eq 'depurar') {
+        $desc += " (> $($ctx.DepurarDias) días" + $(if ($ctx.DepurarSimular) { ', simulación)' } else { ')' })
+    } else { throw "Acción desconocida: $($cfg.accion)" }
+
+    $items = New-Object System.Collections.ArrayList
+    foreach ($t in @($cfg.tiendas)) {
+        $h = [hashtable]::Synchronized(@{})
+        $h.marca = $t.marca; $h.codigo = $t.codigo; $h.tienda = $t.tienda; $h.ip = $t.ip; $h.sistema = $t.sistema
+        $h.estado = 'Pendiente'; $h.detalle = ''; $h.credencial = ''; $h.progreso = 0
+        $h.inicio = ''; $h.fin = ''; $h.salida = ''; $h.final = $false
+        [void]$items.Add($h)
+    }
+    if ($items.Count -eq 0) { throw 'No se recibieron tiendas.' }
+    if ($S.Pool) { try { $S.Pool.Close(); $S.Pool.Dispose() } catch {} }
+    $pool = [runspacefactory]::CreateRunspacePool(1, [Math]::Max(1, [Math]::Min(30, [int]$cfg.paralelo)))
+    $pool.Open()
+    $jobs = @()
+    foreach ($it in $items) {
+        $ps = [powershell]::Create(); $ps.RunspacePool = $pool
+        [void]$ps.AddScript($Worker).AddArgument($it).AddArgument($ctx)
+        $jobs += @{ ps = $ps; handle = $ps.BeginInvoke(); it = $it; listo = $false }
+    }
+    $S.Items = $items; $S.Ctx = $ctx; $S.Pool = $pool; $S.Jobs = $jobs; $S.Guardado = $false; $S.Hechos = 0
+    $S.Meta = [ordered]@{ runId = $runId; accion = $cfg.accion; accionTexto = $desc; inicio = (Get-Date).ToString('s')
+        actualizado = ''; terminado = $false; cancelado = $false; total = $items.Count; equipo = $env:COMPUTERNAME; agente = $true }
+    Write-Titulo ("{0} | {1} tiendas | id {2}" -f $desc, $items.Count, $runId)
+    return $runId
+}
+
+function Update-Trabajo {
+    if (-not $S.Jobs) { return }
+    foreach ($j in $S.Jobs) {
+        if (-not $j.listo -and $j.handle.IsCompleted) {
+            try { [void]$j.ps.EndInvoke($j.handle) } catch { if (-not $j.it.final) { $j.it.estado = 'Falló'; $j.it.detalle = $_.Exception.Message; $j.it.final = $true } }
+            $j.ps.Dispose(); $j.listo = $true; $S.Hechos++
+            $c = $Colores[$j.it.estado]; if (-not $c) { $c = 'Gray' }
+            Write-Host ("[{0,3}/{1}] {2,-34} {3,-15} " -f $S.Hechos, $S.Jobs.Count, ($j.it.tienda -replace '^(.{34}).*', '$1'), $j.it.ip) -NoNewline
+            Write-Host ("{0,-22}" -f $j.it.estado) -ForegroundColor $c -NoNewline
+            Write-Host (" {0}" -f $j.it.detalle) -ForegroundColor DarkGray
+        }
+    }
+    if (-not $S.Guardado -and -not (Test-Ocupado)) {
+        $S.Guardado = $true
+        try { $S.Pool.Close(); $S.Pool.Dispose(); $S.Pool = $null } catch {}
+        $snap = Get-Snapshot
+        $id = $S.Meta.runId
+        $json = ConvertTo-Json -Depth 5 -InputObject $snap
+        [IO.File]::WriteAllText((Join-Path $DirRes "resultado_$id.json"), $json, (New-Object Text.UTF8Encoding $false))
+        $S.Items | ForEach-Object { New-Object psobject -Property ([ordered]@{
+            Marca = $_.marca; Codigo = $_.codigo; Tienda = $_.tienda; IP = $_.ip; Sistema = $_.sistema
+            Estado = $_.estado; Credencial = $_.credencial; Detalle = $_.detalle; Inicio = $_.inicio; Fin = $_.fin }) } |
+            Export-Csv -LiteralPath (Join-Path $DirRes "resultado_$id.csv") -NoTypeInformation -Delimiter ';' -Encoding UTF8
+        Write-Host ''
+        $S.Items | Group-Object { $_.estado } | Sort-Object Count -Descending | ForEach-Object {
+            $c = $Colores[$_.Name]; if (-not $c) { $c = 'Gray' }
+            Write-Host ("  {0,-24} {1,4}" -f $_.Name, $_.Count) -ForegroundColor $c
+        }
+        Write-Host ("  Informe guardado en {0}" -f $DirRes) -ForegroundColor DarkGray
+        Write-Host '  Esperando órdenes de la web...' -ForegroundColor Cyan
+    }
+}
+
+# ---------------------------------------------------------------- HTTP
+function Send-Json($ctxHttp, [int]$code, $obj) {
+    $res = $ctxHttp.Response
+    $res.StatusCode = $code
+    $res.ContentType = 'application/json; charset=utf-8'
+    $bytes = [Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -Depth 6 -Compress -InputObject $obj))
+    $res.ContentLength64 = $bytes.Length
+    $res.OutputStream.Write($bytes, 0, $bytes.Length)
+    $res.OutputStream.Close()
+}
+
+function Read-Body($req) {
+    $sr = New-Object IO.StreamReader($req.InputStream, [Text.Encoding]::UTF8)
+    try { return $sr.ReadToEnd() } finally { $sr.Close() }
+}
+
+function Invoke-Peticion($hc) {
+    $req = $hc.Request; $res = $hc.Response
+    $origin = $req.Headers['Origin']
+    if ($origin) {
+        if ($Origenes -notcontains $origin) { Send-Json $hc 403 @{ error = "Origen no autorizado: $origin" }; return }
+        $res.AddHeader('Access-Control-Allow-Origin', $origin)
+        $res.AddHeader('Vary', 'Origin')
+        $res.AddHeader('Access-Control-Allow-Headers', 'Content-Type, X-Token, X-Nombre')
+        $res.AddHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
+        $res.AddHeader('Access-Control-Allow-Private-Network', 'true')
+        $res.AddHeader('Access-Control-Max-Age', '600')
+    }
+    if ($req.HttpMethod -eq 'OPTIONS') { $res.StatusCode = 204; $res.Close(); return }
+    $ruta = $req.Url.AbsolutePath.TrimEnd('/')
+
+    if ($ruta -eq '/api/ping') { Send-Json $hc 200 @{ ok = $true; app = 'DespliegueTiendas'; version = $Version }; return }
+    if ($req.Headers['X-Token'] -ne $Token) { Send-Json $hc 401 @{ error = 'Código de vinculación incorrecto' }; return }
+
+    switch ($ruta) {
+        '/api/estado' {
+            Send-Json $hc 200 @{ ok = $true; version = $Version; equipo = $env:COMPUTERNAME; usuarios = @($Creds | ForEach-Object { $_.UserName }); ocupado = (Test-Ocupado); runId = $(if ($S.Meta) { $S.Meta.runId } else { $null }) }
+        }
+        '/api/subir' {
+            if (Test-Ocupado) { Send-Json $hc 409 @{ error = 'Hay una ejecución en curso' }; return }
+            $nombre = [IO.Path]::GetFileName([uri]::UnescapeDataString([string]$req.Headers['X-Nombre']))
+            if (-not $nombre) { Send-Json $hc 400 @{ error = 'Falta el nombre del archivo' }; return }
+            Get-ChildItem -LiteralPath $DirArch -File | Remove-Item -Force -ErrorAction SilentlyContinue   # solo se guarda el último
+            $dest = Join-Path $DirArch $nombre
+            Write-Host ("  Recibiendo archivo {0}..." -f $nombre) -ForegroundColor DarkGray
+            $fs = [IO.File]::Open($dest, 'Create', 'Write', 'None')
+            try { $req.InputStream.CopyTo($fs, 4MB) } finally { $fs.Close(); $req.InputStream.Close() }
+            $len = (Get-Item -LiteralPath $dest).Length
+            Write-Host ("  Archivo recibido: {0} ({1:N1} MB)" -f $nombre, ($len / 1MB)) -ForegroundColor DarkGray
+            Send-Json $hc 200 @{ ok = $true; nombre = $nombre; tamano = $len }
+        }
+        '/api/ejecutar' {
+            if (Test-Ocupado) { Send-Json $hc 409 @{ error = 'Ya hay una ejecución en curso. Espere a que termine o cancélela.' }; return }
+            try {
+                $cfg = (Read-Body $req) | ConvertFrom-Json
+                $id = Start-Trabajo $cfg
+                Send-Json $hc 200 @{ ok = $true; runId = $id }
+            } catch { Send-Json $hc 400 @{ error = $_.Exception.Message } }
+        }
+        '/api/progreso' { Send-Json $hc 200 (Get-Snapshot) }
+        '/api/cancelar' {
+            if ($S.Ctx) { $S.Ctx.Cancelar = $true; Write-Host '  Cancelación solicitada: no se iniciarán más tiendas (las que están en curso terminan).' -ForegroundColor Yellow }
+            Send-Json $hc 200 @{ ok = $true }
+        }
+        default { Send-Json $hc 404 @{ error = 'Ruta no encontrada' } }
+    }
+}
+
+$Listener = New-Object Net.HttpListener
+$Listener.Prefixes.Add("http://localhost:$Puerto/")
+try { $Listener.Start() } catch {
+    Write-Host ("  No se pudo abrir el puerto {0}: {1}" -f $Puerto, $_.Exception.Message) -ForegroundColor Red
+    Write-Host '  ¿Ya hay otro agente abierto? Ciérrelo e intente de nuevo.' -ForegroundColor Yellow
+    Read-Host '  Enter para salir'; exit 1
+}
+
+Write-Host ''
+Write-Host '  Agente listo en este PC.' -ForegroundColor Green
+Write-Host ("  Credenciales : {0}" -f (($Creds | ForEach-Object { $_.UserName }) -join '  ->  '))
+Write-Host ''
+Write-Host '  CÓDIGO DE VINCULACIÓN (péguelo una vez en la web):' -ForegroundColor Yellow
+Write-Host ("        {0}" -f $Token) -ForegroundColor White -BackgroundColor DarkBlue
+Write-Host ''
+Write-Host '  Web: https://nva-15.github.io/Despliegue_Tiendas/' -ForegroundColor Cyan
+Write-Host '  Deje esta ventana abierta mientras trabaja. Para cerrar: Ctrl+C o cierre la ventana.' -ForegroundColor DarkGray
+Write-Host '  Esperando órdenes de la web...' -ForegroundColor Cyan
+
+try {
+    while ($Listener.IsListening) {
+        $t = $Listener.GetContextAsync()
+        while (-not $t.Wait(500)) { Update-Trabajo }
+        $hc = $t.Result
+        try { Invoke-Peticion $hc } catch {
+            try { Send-Json $hc 500 @{ error = $_.Exception.Message } } catch {}
+        }
+        Update-Trabajo
+    }
+} finally {
+    if ($S.Ctx) { $S.Ctx.Cancelar = $true }
+    $Listener.Stop(); $Listener.Close()
+}

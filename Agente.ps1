@@ -1,0 +1,541 @@
+﻿#requires -Version 5.1
+<#
+  AGENTE LOCAL - DESPLIEGUE EN TIENDAS
+  Se abre en el PC conectado a la red de tiendas (VPN) y recibe las órdenes de la web
+  https://nva-15.github.io/Despliegue_Tiendas/ para ejecutarlas en las tiendas marcadas.
+
+  Inicio:  doble clic en Iniciar-Agente.cmd
+     o     powershell -ExecutionPolicy Bypass -File .\Agente.ps1
+  Cambiar contraseñas guardadas:
+           powershell -ExecutionPolicy Bypass -File .\Agente.ps1 -CambiarCredenciales
+
+  Seguridad:
+   - Solo escucha en este PC (http://localhost:8765), no es accesible desde la red.
+   - Solo acepta órdenes de la web autorizada y con el código de vinculación.
+   - Las contraseñas se guardan cifradas con Windows (DPAPI): solo su usuario en este PC puede leerlas.
+#>
+param(
+    [switch]$CambiarCredenciales,
+    [int]$Puerto = 8765
+)
+
+$ErrorActionPreference = 'Stop'
+$Version = '2026.12.15'
+$Origenes = @('https://nva-15.github.io', 'null')     # 'null' = web abierta como archivo local (index.html)
+
+$Base = $env:LOCALAPPDATA
+if (-not $Base) { $Base = Join-Path $HOME '.local' }
+$Dir = Join-Path $Base 'DespliegueTiendas'
+$DirArch = Join-Path $Dir 'archivos'
+$DirRes  = Join-Path $Dir 'resultados'
+foreach ($d in @($Dir, $DirArch, $DirRes)) { if (-not (Test-Path $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null } }
+
+function Write-Titulo($t) { Write-Host ''; Write-Host ('=' * 78) -ForegroundColor DarkCyan; Write-Host "  $t" -ForegroundColor Cyan; Write-Host ('=' * 78) -ForegroundColor DarkCyan }
+try { $Host.UI.RawUI.WindowTitle = 'Agente Despliegue Tiendas' } catch {}
+
+Write-Titulo "AGENTE DESPLIEGUE EN TIENDAS  v$Version"
+
+# ---------------------------------------------------------------- código de vinculación
+$CfgPath = Join-Path $Dir 'agente.json'
+$Conf = $null
+if (Test-Path $CfgPath) { try { $Conf = Get-Content $CfgPath -Raw | ConvertFrom-Json } catch { $Conf = $null } }
+if (-not $Conf -or -not $Conf.token) {
+    $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
+    $b = New-Object byte[] 6; $rng.GetBytes($b)
+    $hex = ([BitConverter]::ToString($b) -replace '-', '').ToUpper()
+    $Conf = [pscustomobject]@{ token = ($hex.Substring(0, 4) + '-' + $hex.Substring(4, 4) + '-' + $hex.Substring(8, 4)); usuarios = @('.\administrador', '.\caja') }
+    $Conf | ConvertTo-Json | Set-Content -Path $CfgPath -Encoding UTF8
+}
+$Token = $Conf.token
+
+# ---------------------------------------------------------------- credenciales (cifradas con DPAPI)
+$Creds = New-Object System.Collections.ArrayList
+$i = 0
+foreach ($u in @($Conf.usuarios)) {
+    $i++
+    $p = Join-Path $Dir ("credencial$i.xml")
+    $c = $null
+    if ((Test-Path $p) -and -not $CambiarCredenciales) { try { $c = Import-Clixml $p } catch { $c = $null } }
+    if (-not $c) {
+        Write-Host ("  Ingrese la contraseña de {0} (credencial {1}{2})." -f $u, $i, $(if ($i -eq 1) { ', preferida' } else { ', se usa si la 1 falla' })) -ForegroundColor Yellow
+        try { $c = Get-Credential -UserName $u -Message ("Credencial {0} para las tiendas" -f $i) } catch { $c = $null }
+        if ($c) { $c | Export-Clixml -Path $p; Write-Host '  Guardada cifrada para su usuario de Windows.' -ForegroundColor DarkGray }
+    }
+    if ($c) { [void]$Creds.Add($c) }
+}
+if ($Creds.Count -eq 0) { Write-Host '  No hay credenciales. El agente no puede trabajar.' -ForegroundColor Red; Read-Host '  Enter para salir'; exit 1 }
+
+# ---------------------------------------------------------------- utilidades nativas
+if (-not ('DT.Native' -as [type])) {
+    Add-Type -Namespace DT -Name Native -MemberDefinition @'
+[DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+public static extern bool GetDiskFreeSpaceEx(string lpDirectoryName, out ulong lpFreeBytesAvailable, out ulong lpTotalNumberOfBytes, out ulong lpTotalNumberOfFreeBytes);
+'@
+}
+
+# Trabajo por tienda (compartido por Agente.ps1 y el ejecutor .ps1). Se inserta en el build.
+$Worker = {
+    param($it, $ctx)
+
+    function St($e, $d) { $it.estado = $e; if ($null -ne $d) { $it.detalle = [string]$d } }
+    function Fin($e, $d) { St $e $d; $it.fin = (Get-Date).ToString('s'); $it.progreso = 100; $it.final = $true }
+
+    function Test-Port($ip, $port, $ms) {
+        $c = New-Object Net.Sockets.TcpClient
+        try {
+            $ar = $c.BeginConnect($ip, $port, $null, $null)
+            if (-not $ar.AsyncWaitHandle.WaitOne($ms, $false)) { return $false }
+            $c.EndConnect($ar); return $true
+        } catch { return $false } finally { $c.Close() }
+    }
+
+    function Get-Win32Code($err) {
+        $e = $err.Exception
+        while ($e) {
+            if ($e -is [ComponentModel.Win32Exception]) { return $e.NativeErrorCode }
+            if ($e.PSObject.Properties['NativeErrorCode']) { return $e.NativeErrorCode }
+            $e = $e.InnerException
+        }
+        return 0
+    }
+
+    function Bytes-Text($b) {
+        try { $enc = [Text.Encoding]::GetEncoding([Globalization.CultureInfo]::CurrentCulture.TextInfo.OEMCodePage) } catch { $enc = [Text.Encoding]::Default }
+        if ($b.Length -ge 3 -and $b[0] -eq 0xEF -and $b[1] -eq 0xBB -and $b[2] -eq 0xBF) { return [Text.Encoding]::UTF8.GetString($b, 3, $b.Length - 3) }
+        if ($b.Length -ge 2 -and $b[0] -eq 0xFF -and $b[1] -eq 0xFE) { return [Text.Encoding]::Unicode.GetString($b, 2, $b.Length - 2) }
+        return $enc.GetString($b)
+    }
+
+    function Fmt-MB($b) { '{0:N1} MB' -f ($b / 1MB) }
+
+    function Invoke-Depurar($unc, $dias, $simular) {
+        $base = "$unc\Despliegues"
+        if (-not (Test-Path -LiteralPath $base)) { return @{ ok = $true; texto = 'No existe D:\Despliegues: nada que depurar' } }
+        $corte = (Get-Date).Date.AddDays(-$dias)
+        $lista = @()
+        foreach ($x in @(Get-ChildItem -LiteralPath $base -Force)) {
+            $f = $x.LastWriteTime
+            $d = [datetime]::MinValue
+            if ($x.PSIsContainer -and [datetime]::TryParseExact($x.Name, 'yyyy-MM-dd', $null, [Globalization.DateTimeStyles]::None, [ref]$d)) { $f = $d }
+            if ($x.Name -eq '_scripts') {
+                # carpeta de trabajo: se depuran sus subcarpetas viejas, no la carpeta en sí
+                foreach ($s in @(Get-ChildItem -LiteralPath $x.FullName -Force)) { if ($s.LastWriteTime -lt $corte) { $lista += $s } }
+                continue
+            }
+            if ($f -lt $corte) { $lista += $x }
+        }
+        if ($lista.Count -eq 0) { return @{ ok = $true; texto = "Nada con más de $dias días en D:\Despliegues" } }
+        $total = [int64]0
+        foreach ($x in $lista) {
+            if ($x.PSIsContainer) { $total += [int64](@(Get-ChildItem -LiteralPath $x.FullName -Recurse -Force -File -ErrorAction SilentlyContinue) | Measure-Object Length -Sum).Sum }
+            else { $total += $x.Length }
+        }
+        $nombres = ($lista | Select-Object -First 6 | ForEach-Object { $_.Name }) -join ', '
+        if ($lista.Count -gt 6) { $nombres += ', …' }
+        if ($simular) { return @{ ok = $true; texto = ("SIMULACIÓN: se borrarían {0} elementos ({1}): {2}" -f $lista.Count, (Fmt-MB $total), $nombres) } }
+        $fallos = 0
+        foreach ($x in $lista) { try { Remove-Item -LiteralPath $x.FullName -Recurse -Force -ErrorAction Stop } catch { $fallos++ } }
+        $txt = "Depurados {0} elementos ({1}): {2}" -f ($lista.Count - $fallos), (Fmt-MB $total), $nombres
+        if ($fallos) { $txt += " | $fallos no se pudieron borrar (en uso o sin permiso)" }
+        return @{ ok = ($fallos -eq 0); texto = $txt }
+    }
+
+    if ($ctx.Cancelar) { $it.estado = 'Cancelado'; $it.detalle = 'Cancelado por el usuario antes de iniciar'; $it.progreso = 100; $it.final = $true; return }
+    $it.inicio = (Get-Date).ToString('s')
+    $ip = $it.ip
+    $unc = "\\$ip\D$"
+    $drv = $null
+    try {
+        # 1) conectividad
+        St 'Conectando' 'Comprobando puerto 445 (SMB)'
+        if (-not (Test-Port $ip 445 2500)) {
+            if (Test-Connection -ComputerName $ip -Count 1 -Quiet -ErrorAction SilentlyContinue) { Fin 'Sin conexión' 'Responde ping pero el puerto 445 (SMB) está cerrado' }
+            else { Fin 'Sin conexión' 'No responde (apagado, sin red o IP incorrecta)' }
+            return
+        }
+
+        # 2) credenciales: se prueban en orden contra \\IP\D$
+        St 'Conectando' 'Validando credenciales'
+        $codes = @(); $msgs = @()
+        for ($i = 0; $i -lt $ctx.Creds.Count; $i++) {
+            $c = $ctx.Creds[$i]
+            $u = $c.UserName
+            if ($u.StartsWith('.\')) { $u = "$ip\" + $u.Substring(2) } elseif ($u -notmatch '\\|@') { $u = "$ip\$u" }
+            $pc = New-Object System.Management.Automation.PSCredential($u, $c.Password)
+            $name = 'DT' + [guid]::NewGuid().ToString('N').Substring(0, 10)
+            try {
+                $drv = New-PSDrive -Name $name -PSProvider FileSystem -Root $unc -Credential $pc -Scope Script -ErrorAction Stop
+                $it.credencial = "Credencial $($i + 1)"
+                break
+            } catch {
+                $codes += (Get-Win32Code $_); $msgs += $_.Exception.Message
+                $drv = $null
+            }
+        }
+        if (-not $drv) {
+            $authCodes = @(5, 86, 1326, 1327, 1328, 1329, 1330, 1331, 1385, 1909)
+            if ($codes -contains 67) { Fin 'Falló' 'No existe el disco D: o el recurso D$ no está compartido'; return }
+            if ($codes -contains 1219) { Fin 'Falló' 'Ya hay una conexión a esta IP con otro usuario en este PC (net use). Ciérrela y reintente.'; return }
+            if ($codes -contains 53 -or $codes -contains 64 -or $codes -contains 1231) { Fin 'Sin conexión' ('Ruta de red no accesible: ' + $msgs[-1]); return }
+            $todasAuth = $true; foreach ($k in $codes) { if ($authCodes -notcontains $k) { $todasAuth = $false } }
+            if ($todasAuth) { Fin 'Credenciales inválidas' ('Ninguna credencial fue aceptada: ' + $msgs[-1]); return }
+            Fin 'Falló' ('No se pudo conectar a D$: ' + $msgs[-1]); return
+        }
+
+        # 3) acción
+        switch ($ctx.Accion) {
+
+            'copiar' {
+                $destDir = $unc + $ctx.DestRel
+                $destLocal = 'D:' + $ctx.DestRel + '\' + $ctx.FileName
+                $dest = Join-Path $destDir $ctx.FileName
+                if (-not (Test-Path -LiteralPath $destDir)) { New-Item -ItemType Directory -Path $destDir -Force | Out-Null }
+                if ((Test-Path -LiteralPath $dest) -and $ctx.Existe -eq 'omitir') {
+                    $txt = "Ya existe $destLocal (omitido)"
+                    if ($ctx.DepurarAuto) { $r = Invoke-Depurar $unc $ctx.DepurarDias $false; $txt += ' | ' + $r.texto }
+                    Fin 'Omitido' $txt; return
+                }
+                $free = [uint64]0; $tot = [uint64]0; $tf = [uint64]0
+                if ([DT.Native]::GetDiskFreeSpaceEx($destDir + '\', [ref]$free, [ref]$tot, [ref]$tf)) {
+                    if ($free -lt [uint64]($ctx.FileSize + 50MB)) { Fin 'Falló' ("Espacio insuficiente en D: (libre {0}, requiere {1})" -f (Fmt-MB $free), (Fmt-MB $ctx.FileSize)); return }
+                }
+                $tmp = $dest + '.part'
+                St 'Copiando' ("Copiando a $destLocal")
+                $src = $null; $dst = $null
+                try {
+                    $src = [IO.File]::Open($ctx.Local, 'Open', 'Read', 'Read')
+                    $dst = [IO.File]::Open($tmp, 'Create', 'Write', 'None')
+                    $buf = New-Object byte[] (4MB)
+                    $done = [int64]0
+                    while (($n = $src.Read($buf, 0, $buf.Length)) -gt 0) {
+                        $dst.Write($buf, 0, $n); $done += $n
+                        if ($ctx.FileSize -gt 0) { $it.progreso = [int](100 * $done / $ctx.FileSize) }
+                        $it.detalle = ("Copiando {0}% ({1} de {2})" -f $it.progreso, (Fmt-MB $done), (Fmt-MB $ctx.FileSize))
+                    }
+                } finally { if ($src) { $src.Close() }; if ($dst) { $dst.Close() } }
+                $len = (Get-Item -LiteralPath $tmp).Length
+                if ($len -ne $ctx.FileSize) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue; Fin 'Falló' "Archivo incompleto ($len de $($ctx.FileSize) bytes)"; return }
+                if ($ctx.Hash) {
+                    St 'Copiando' 'Verificando hash SHA256'
+                    $hr = (Get-FileHash -LiteralPath $tmp -Algorithm SHA256).Hash
+                    if ($hr -ne $ctx.Hash) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue; Fin 'Falló' 'El hash no coincide: copia corrupta'; return }
+                }
+                if (Test-Path -LiteralPath $dest) { Remove-Item -LiteralPath $dest -Force }
+                Rename-Item -LiteralPath $tmp -NewName $ctx.FileName
+                $txt = "Copiado en $destLocal ($(Fmt-MB $ctx.FileSize))" + $(if ($ctx.Hash) { ', hash OK' } else { '' })
+                $estado = 'Completado'
+                if ($ctx.DepurarAuto) {
+                    St 'Depurando' $txt
+                    $r = Invoke-Depurar $unc $ctx.DepurarDias $false
+                    $txt += ' | ' + $r.texto
+                }
+                Fin $estado $txt
+            }
+
+            'depurar' {
+                St 'Depurando' 'Revisando D:\Despliegues'
+                $r = Invoke-Depurar $unc $ctx.DepurarDias $ctx.DepurarSimular
+                if ($r.ok) { Fin 'Completado' $r.texto } else { Fin 'Falló' $r.texto }
+            }
+
+            'script' {
+                $rel = '\Despliegues\_scripts\' + $ctx.RunId
+                $stage = $unc + $rel
+                $stageLocal = 'D:' + $rel
+                New-Item -ItemType Directory -Path $stage -Force | Out-Null
+                [IO.File]::WriteAllBytes((Join-Path $stage $ctx.ScriptNombre), $ctx.ScriptBytes)
+                if ($ctx.ScriptTipo -eq 'ps1') {
+                    $linea = 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $ctx.ScriptNombre + '" > "salida.log" 2>&1'
+                } else {
+                    $linea = 'cmd.exe /c "' + $ctx.ScriptNombre + '" > "salida.log" 2>&1'
+                }
+                $run = @(
+                    '@echo off',
+                    ('cd /d "' + $stageLocal + '"'),
+                    $linea,
+                    '>"exitcode.tmp" echo %ERRORLEVEL%',
+                    'move /y "exitcode.tmp" "exitcode.txt" >nul'
+                ) -join "`r`n"
+                [IO.File]::WriteAllText((Join-Path $stage 'run.cmd'), $run + "`r`n", [Text.Encoding]::ASCII)
+                $runLocal = $stageLocal + '\run.cmd'
+
+                St 'Ejecutando' ("Ejecutando $($ctx.ScriptNombre)")
+                $svc = $null; $job = $null
+                if ($ctx.Metodo -eq 'winrm') {
+                    if (-not (Test-Port $ip 5985 2500)) { Fin 'Sin conexión' 'Puerto 5985 (WinRM) cerrado. Use el método "Servicio temporal por SMB".'; return }
+                    $c = $ctx.Creds[[int]($it.credencial -replace '\D', '') - 1]
+                    $u = $c.UserName
+                    if ($u.StartsWith('.\')) { $u = "$ip\" + $u.Substring(2) } elseif ($u -notmatch '\\|@') { $u = "$ip\$u" }
+                    $pc = New-Object System.Management.Automation.PSCredential($u, $c.Password)
+                    try {
+                        $job = Invoke-Command -ComputerName $ip -Credential $pc -ScriptBlock { param($p) & cmd.exe /c $p } -ArgumentList $runLocal -AsJob -ErrorAction Stop
+                    } catch { Fin 'Falló' ('WinRM: ' + $_.Exception.Message); return }
+                } else {
+                    $svc = 'DespliegueTmp_' + ($ctx.RunId -replace '\W', '') + '_' + ($ip -replace '\.', '')
+                    $bin = 'cmd.exe /c start /b cmd.exe /c ' + $runLocal
+                    $o = & sc.exe "\\$ip" create $svc binPath= $bin start= demand 2>&1
+                    if ($LASTEXITCODE -ne 0) { Fin 'Falló' ('No se pudo crear el servicio temporal: ' + (($o | Out-String).Trim() -replace '\s+', ' ')); return }
+                    $null = & sc.exe "\\$ip" start $svc 2>&1   # cmd no es un servicio real: el error 1053 es esperado
+                }
+
+                $exitFile = Join-Path $stage 'exitcode.txt'
+                $limite = (Get-Date).AddSeconds($ctx.Timeout)
+                $seg = 0
+                $logVivo = Join-Path $stage 'salida.log'
+                while (-not (Test-Path -LiteralPath $exitFile) -and (Get-Date) -lt $limite) {
+                    Start-Sleep -Seconds 2; $seg += 2
+                    # salida en vivo: lo que el script va imprimiendo se muestra mientras corre
+                    $linea = ''
+                    try {
+                        if (Test-Path -LiteralPath $logVivo) {
+                            $fsv = [IO.File]::Open($logVivo, 'Open', 'Read', 'ReadWrite')
+                            try { $bv = New-Object byte[] ([Math]::Min($fsv.Length, 200000)); [void]$fsv.Read($bv, 0, $bv.Length) } finally { $fsv.Close() }
+                            $tv = Bytes-Text $bv
+                            $it.salida = $tv
+                            $linea = (($tv -split "`r?`n") | Where-Object { $_.Trim() } | Select-Object -Last 1)
+                        }
+                    } catch {}
+                    $it.detalle = "[$seg s] " + $(if ($linea) { $linea.Trim() } else { "Ejecutando $($ctx.ScriptNombre)" })
+                    if ($job -and $job.State -eq 'Failed') { break }
+                }
+                if ($svc) { $null = & sc.exe "\\$ip" delete $svc 2>&1 }
+                $salida = ''
+                $log = Join-Path $stage 'salida.log'
+                if (Test-Path -LiteralPath $log) { $salida = Bytes-Text ([IO.File]::ReadAllBytes($log)) }
+                if ($job) {
+                    if ($job.State -eq 'Failed') { $salida += "`r`n[WinRM] " + ($job.ChildJobs[0].JobStateInfo.Reason.Message) }
+                    Stop-Job $job -ErrorAction SilentlyContinue; Remove-Job $job -Force -ErrorAction SilentlyContinue
+                }
+                if ($salida.Length -gt 20000) { $salida = $salida.Substring(0, 20000) + "`r`n[... salida recortada ...]" }
+                $it.salida = $salida
+                $ultimas = (($salida -split "`r?`n") | Where-Object { $_.Trim() } | Select-Object -Last 3) -join ' | '
+
+                if (-not (Test-Path -LiteralPath $exitFile)) {
+                    Fin 'Falló' ("Tiempo agotado ({0} s) o no se pudo iniciar. {1}" -f $ctx.Timeout, $ultimas)
+                } else {
+                    $code = [int](([IO.File]::ReadAllText($exitFile)).Trim())
+                    if (-not $ctx.Conservar) { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue }
+                    $txt = "Código $code" + $(if ($ultimas) { ": $ultimas" } else { '' })
+                    if ($code -eq 0) { Fin 'Completado' $txt }
+                    elseif ($code -eq 2) { Fin 'No aplica' $txt }
+                    else { Fin 'Falló' $txt }
+                }
+            }
+        }
+    } catch {
+        Fin 'Falló' ('Error: ' + $_.Exception.Message)
+    } finally {
+        if ($drv) { Remove-PSDrive -Name $drv.Name -Scope Script -Force -ErrorAction SilentlyContinue }
+        if (-not $it.final) { Fin 'Falló' 'Terminó sin resultado' }
+    }
+}
+
+
+# ---------------------------------------------------------------- estado del trabajo en curso
+$Acciones = @{ script = 'Ejecutar script'; copiar = 'Copiar archivo'; depurar = 'Depurar D:\Despliegues' }
+$S = @{ Items = $null; Ctx = $null; Pool = $null; Jobs = $null; Meta = $null; Guardado = $true; Hechos = 0 }
+$Colores = @{ 'Completado' = 'Green'; 'Omitido' = 'DarkYellow'; 'No aplica' = 'DarkYellow'; 'Falló' = 'Red'; 'Sin conexión' = 'Magenta'; 'Credenciales inválidas' = 'Magenta'; 'Cancelado' = 'DarkGray' }
+
+function Test-Ocupado { return ($S.Items -and @($S.Items | Where-Object { -not $_.final }).Count -gt 0) }
+
+function Get-Snapshot {
+    if (-not $S.Items) { return @{ meta = $null; items = @() } }
+    $ocupado = Test-Ocupado      # antes de copiar los estados: así 'terminado' nunca llega con estados viejos
+    $snap = @()
+    foreach ($h in $S.Items) { $snap += [ordered]@{
+        marca = $h.marca; codigo = $h.codigo; tienda = $h.tienda; ip = $h.ip; sistema = $h.sistema
+        estado = $h.estado; detalle = $h.detalle; credencial = $h.credencial; progreso = $h.progreso
+        inicio = $h.inicio; fin = $h.fin; salida = $h.salida } }
+    $m = $S.Meta
+    $m.actualizado = (Get-Date).ToString('s')
+    $m.terminado = -not $ocupado
+    $m.cancelado = [bool]$S.Ctx.Cancelar
+    return [ordered]@{ meta = $m; items = $snap }
+}
+
+function Start-Trabajo($cfg) {
+    $ctx = [hashtable]::Synchronized(@{})
+    $runId = (Get-Date).ToString('yyyyMMdd-HHmmss') + '-' + ([guid]::NewGuid().ToString('N').Substring(0, 4))
+    $ctx.Accion = $cfg.accion; $ctx.RunId = $runId; $ctx.Fecha = (Get-Date).ToString('yyyy-MM-dd')
+    $ctx.Timeout = [int]$cfg.timeoutSeg; $ctx.Metodo = $cfg.metodo; $ctx.Conservar = [bool]$cfg.conservar
+    $ctx.DepurarDias = [int]$cfg.depurar.dias; $ctx.DepurarSimular = [bool]$cfg.depurar.simular; $ctx.DepurarAuto = [bool]$cfg.depurar.auto
+    $ctx.Creds = $Creds.ToArray(); $ctx.Cancelar = $false
+    $desc = $Acciones[$cfg.accion]
+    if ($cfg.accion -eq 'script') {
+        $ctx.ScriptNombre = $cfg.script.nombre; $ctx.ScriptTipo = $cfg.script.tipo
+        $ctx.ScriptBytes = [Convert]::FromBase64String($cfg.script.b64)
+        $desc += ': ' + $cfg.script.nombre
+    } elseif ($cfg.accion -eq 'copiar') {
+        $local = Join-Path $DirArch ([IO.Path]::GetFileName($cfg.archivo.nombre))
+        if (-not (Test-Path -LiteralPath $local)) { throw "El archivo '$($cfg.archivo.nombre)' no se subió al agente." }
+        $fi = Get-Item -LiteralPath $local
+        if ($fi.Length -ne [int64]$cfg.archivo.tamano) { throw "El archivo recibido está incompleto ($($fi.Length) de $($cfg.archivo.tamano) bytes)." }
+        $ctx.Local = $fi.FullName; $ctx.FileName = $fi.Name; $ctx.FileSize = [int64]$fi.Length; $ctx.Existe = $cfg.existe
+        $ctx.DestRel = $(if ($cfg.destino -eq 'raiz') { '' } else { '\Despliegues' })
+        if ($cfg.subcarpetaFecha) { $ctx.DestRel += '\' + $ctx.Fecha }
+        $ctx.Hash = $null
+        if ($cfg.verificarHash) { $ctx.Hash = (Get-FileHash -LiteralPath $fi.FullName -Algorithm SHA256).Hash }
+        $desc += ': ' + $fi.Name + ' -> D:' + $ctx.DestRel
+    } elseif ($cfg.accion -eq 'depurar') {
+        $desc += " (> $($ctx.DepurarDias) días" + $(if ($ctx.DepurarSimular) { ', simulación)' } else { ')' })
+    } else { throw "Acción desconocida: $($cfg.accion)" }
+
+    $items = New-Object System.Collections.ArrayList
+    foreach ($t in @($cfg.tiendas)) {
+        $h = [hashtable]::Synchronized(@{})
+        $h.marca = $t.marca; $h.codigo = $t.codigo; $h.tienda = $t.tienda; $h.ip = $t.ip; $h.sistema = $t.sistema
+        $h.estado = 'Pendiente'; $h.detalle = ''; $h.credencial = ''; $h.progreso = 0
+        $h.inicio = ''; $h.fin = ''; $h.salida = ''; $h.final = $false
+        [void]$items.Add($h)
+    }
+    if ($items.Count -eq 0) { throw 'No se recibieron tiendas.' }
+    if ($S.Pool) { try { $S.Pool.Close(); $S.Pool.Dispose() } catch {} }
+    $pool = [runspacefactory]::CreateRunspacePool(1, [Math]::Max(1, [Math]::Min(30, [int]$cfg.paralelo)))
+    $pool.Open()
+    $jobs = @()
+    foreach ($it in $items) {
+        $ps = [powershell]::Create(); $ps.RunspacePool = $pool
+        [void]$ps.AddScript($Worker).AddArgument($it).AddArgument($ctx)
+        $jobs += @{ ps = $ps; handle = $ps.BeginInvoke(); it = $it; listo = $false }
+    }
+    $S.Items = $items; $S.Ctx = $ctx; $S.Pool = $pool; $S.Jobs = $jobs; $S.Guardado = $false; $S.Hechos = 0
+    $S.Meta = [ordered]@{ runId = $runId; accion = $cfg.accion; accionTexto = $desc; inicio = (Get-Date).ToString('s')
+        actualizado = ''; terminado = $false; cancelado = $false; total = $items.Count; equipo = $env:COMPUTERNAME; agente = $true }
+    Write-Titulo ("{0} | {1} tiendas | id {2}" -f $desc, $items.Count, $runId)
+    return $runId
+}
+
+function Update-Trabajo {
+    if (-not $S.Jobs) { return }
+    foreach ($j in $S.Jobs) {
+        if (-not $j.listo -and $j.handle.IsCompleted) {
+            try { [void]$j.ps.EndInvoke($j.handle) } catch { if (-not $j.it.final) { $j.it.estado = 'Falló'; $j.it.detalle = $_.Exception.Message; $j.it.final = $true } }
+            $j.ps.Dispose(); $j.listo = $true; $S.Hechos++
+            $c = $Colores[$j.it.estado]; if (-not $c) { $c = 'Gray' }
+            Write-Host ("[{0,3}/{1}] {2,-34} {3,-15} " -f $S.Hechos, $S.Jobs.Count, ($j.it.tienda -replace '^(.{34}).*', '$1'), $j.it.ip) -NoNewline
+            Write-Host ("{0,-22}" -f $j.it.estado) -ForegroundColor $c -NoNewline
+            Write-Host (" {0}" -f $j.it.detalle) -ForegroundColor DarkGray
+        }
+    }
+    if (-not $S.Guardado -and -not (Test-Ocupado)) {
+        $S.Guardado = $true
+        try { $S.Pool.Close(); $S.Pool.Dispose(); $S.Pool = $null } catch {}
+        $snap = Get-Snapshot
+        $id = $S.Meta.runId
+        $json = ConvertTo-Json -Depth 5 -InputObject $snap
+        [IO.File]::WriteAllText((Join-Path $DirRes "resultado_$id.json"), $json, (New-Object Text.UTF8Encoding $false))
+        $S.Items | ForEach-Object { New-Object psobject -Property ([ordered]@{
+            Marca = $_.marca; Codigo = $_.codigo; Tienda = $_.tienda; IP = $_.ip; Sistema = $_.sistema
+            Estado = $_.estado; Credencial = $_.credencial; Detalle = $_.detalle; Inicio = $_.inicio; Fin = $_.fin }) } |
+            Export-Csv -LiteralPath (Join-Path $DirRes "resultado_$id.csv") -NoTypeInformation -Delimiter ';' -Encoding UTF8
+        Write-Host ''
+        $S.Items | Group-Object { $_.estado } | Sort-Object Count -Descending | ForEach-Object {
+            $c = $Colores[$_.Name]; if (-not $c) { $c = 'Gray' }
+            Write-Host ("  {0,-24} {1,4}" -f $_.Name, $_.Count) -ForegroundColor $c
+        }
+        Write-Host ("  Informe guardado en {0}" -f $DirRes) -ForegroundColor DarkGray
+        Write-Host '  Esperando órdenes de la web...' -ForegroundColor Cyan
+    }
+}
+
+# ---------------------------------------------------------------- HTTP
+function Send-Json($ctxHttp, [int]$code, $obj) {
+    $res = $ctxHttp.Response
+    $res.StatusCode = $code
+    $res.ContentType = 'application/json; charset=utf-8'
+    $bytes = [Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -Depth 6 -Compress -InputObject $obj))
+    $res.ContentLength64 = $bytes.Length
+    $res.OutputStream.Write($bytes, 0, $bytes.Length)
+    $res.OutputStream.Close()
+}
+
+function Read-Body($req) {
+    $sr = New-Object IO.StreamReader($req.InputStream, [Text.Encoding]::UTF8)
+    try { return $sr.ReadToEnd() } finally { $sr.Close() }
+}
+
+function Invoke-Peticion($hc) {
+    $req = $hc.Request; $res = $hc.Response
+    $origin = $req.Headers['Origin']
+    if ($origin) {
+        if ($Origenes -notcontains $origin) { Send-Json $hc 403 @{ error = "Origen no autorizado: $origin" }; return }
+        $res.AddHeader('Access-Control-Allow-Origin', $origin)
+        $res.AddHeader('Vary', 'Origin')
+        $res.AddHeader('Access-Control-Allow-Headers', 'Content-Type, X-Token, X-Nombre')
+        $res.AddHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
+        $res.AddHeader('Access-Control-Allow-Private-Network', 'true')
+        $res.AddHeader('Access-Control-Max-Age', '600')
+    }
+    if ($req.HttpMethod -eq 'OPTIONS') { $res.StatusCode = 204; $res.Close(); return }
+    $ruta = $req.Url.AbsolutePath.TrimEnd('/')
+
+    if ($ruta -eq '/api/ping') { Send-Json $hc 200 @{ ok = $true; app = 'DespliegueTiendas'; version = $Version }; return }
+    if ($req.Headers['X-Token'] -ne $Token) { Send-Json $hc 401 @{ error = 'Código de vinculación incorrecto' }; return }
+
+    switch ($ruta) {
+        '/api/estado' {
+            Send-Json $hc 200 @{ ok = $true; version = $Version; equipo = $env:COMPUTERNAME; usuarios = @($Creds | ForEach-Object { $_.UserName }); ocupado = (Test-Ocupado); runId = $(if ($S.Meta) { $S.Meta.runId } else { $null }) }
+        }
+        '/api/subir' {
+            if (Test-Ocupado) { Send-Json $hc 409 @{ error = 'Hay una ejecución en curso' }; return }
+            $nombre = [IO.Path]::GetFileName([uri]::UnescapeDataString([string]$req.Headers['X-Nombre']))
+            if (-not $nombre) { Send-Json $hc 400 @{ error = 'Falta el nombre del archivo' }; return }
+            Get-ChildItem -LiteralPath $DirArch -File | Remove-Item -Force -ErrorAction SilentlyContinue   # solo se guarda el último
+            $dest = Join-Path $DirArch $nombre
+            Write-Host ("  Recibiendo archivo {0}..." -f $nombre) -ForegroundColor DarkGray
+            $fs = [IO.File]::Open($dest, 'Create', 'Write', 'None')
+            try { $req.InputStream.CopyTo($fs, 4MB) } finally { $fs.Close(); $req.InputStream.Close() }
+            $len = (Get-Item -LiteralPath $dest).Length
+            Write-Host ("  Archivo recibido: {0} ({1:N1} MB)" -f $nombre, ($len / 1MB)) -ForegroundColor DarkGray
+            Send-Json $hc 200 @{ ok = $true; nombre = $nombre; tamano = $len }
+        }
+        '/api/ejecutar' {
+            if (Test-Ocupado) { Send-Json $hc 409 @{ error = 'Ya hay una ejecución en curso. Espere a que termine o cancélela.' }; return }
+            try {
+                $cfg = (Read-Body $req) | ConvertFrom-Json
+                $id = Start-Trabajo $cfg
+                Send-Json $hc 200 @{ ok = $true; runId = $id }
+            } catch { Send-Json $hc 400 @{ error = $_.Exception.Message } }
+        }
+        '/api/progreso' { Send-Json $hc 200 (Get-Snapshot) }
+        '/api/cancelar' {
+            if ($S.Ctx) { $S.Ctx.Cancelar = $true; Write-Host '  Cancelación solicitada: no se iniciarán más tiendas (las que están en curso terminan).' -ForegroundColor Yellow }
+            Send-Json $hc 200 @{ ok = $true }
+        }
+        default { Send-Json $hc 404 @{ error = 'Ruta no encontrada' } }
+    }
+}
+
+$Listener = New-Object Net.HttpListener
+$Listener.Prefixes.Add("http://localhost:$Puerto/")
+try { $Listener.Start() } catch {
+    Write-Host ("  No se pudo abrir el puerto {0}: {1}" -f $Puerto, $_.Exception.Message) -ForegroundColor Red
+    Write-Host '  ¿Ya hay otro agente abierto? Ciérrelo e intente de nuevo.' -ForegroundColor Yellow
+    Read-Host '  Enter para salir'; exit 1
+}
+
+Write-Host ''
+Write-Host '  Agente listo en este PC.' -ForegroundColor Green
+Write-Host ("  Credenciales : {0}" -f (($Creds | ForEach-Object { $_.UserName }) -join '  ->  '))
+Write-Host ''
+Write-Host '  CÓDIGO DE VINCULACIÓN (péguelo una vez en la web):' -ForegroundColor Yellow
+Write-Host ("        {0}" -f $Token) -ForegroundColor White -BackgroundColor DarkBlue
+Write-Host ''
+Write-Host '  Web: https://nva-15.github.io/Despliegue_Tiendas/' -ForegroundColor Cyan
+Write-Host '  Deje esta ventana abierta mientras trabaja. Para cerrar: Ctrl+C o cierre la ventana.' -ForegroundColor DarkGray
+Write-Host '  Esperando órdenes de la web...' -ForegroundColor Cyan
+
+try {
+    while ($Listener.IsListening) {
+        $t = $Listener.GetContextAsync()
+        while (-not $t.Wait(500)) { Update-Trabajo }
+        $hc = $t.Result
+        try { Invoke-Peticion $hc } catch {
+            try { Send-Json $hc 500 @{ error = $_.Exception.Message } } catch {}
+        }
+        Update-Trabajo
+    }
+} finally {
+    if ($S.Ctx) { $S.Ctx.Cancelar = $true }
+    $Listener.Stop(); $Listener.Close()
+}
