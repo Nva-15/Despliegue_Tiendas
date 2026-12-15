@@ -61,7 +61,7 @@
   .chip.part{border-color:#8fb0e3;background:#f5f9ff}
   .chip .c{font-size:11.5px;color:var(--muted)}
   .filters{display:flex;flex-wrap:wrap;gap:6px 18px;margin:12px 0}
-  .tbl-wrap{border:1px solid var(--line);border-radius:8px;overflow:auto;max-height:calc(100vh - 330px);min-height:220px}
+  .tbl-wrap{border:1px solid var(--line);border-radius:8px;overflow:auto;max-height:calc(100vh - 300px);min-height:160px}
   table{border-collapse:collapse;width:100%}
   th,td{padding:7px 10px;border-bottom:1px solid #edf0f5;text-align:left;vertical-align:top}
   th{position:sticky;top:0;background:#f6f8fb;font-size:11.5px;text-transform:uppercase;letter-spacing:.02em;color:#475467;z-index:1}
@@ -85,6 +85,22 @@
   .cmdbox{display:flex;gap:6px;align-items:center;margin-top:6px}
   .cmdbox code{flex:1;padding:6px 8px;overflow:auto;white-space:nowrap}
   .empty{padding:40px 10px;text-align:center;color:var(--muted)}
+  .vista{display:flex;flex-wrap:wrap;gap:4px;margin:12px 0 4px;padding:4px;background:var(--gray-l);border-radius:8px}
+  .vista button{background:none;color:#475467;font-weight:600;padding:5px 10px;border-radius:6px}
+  .vista button:hover{background:#fff}
+  .vista button.on{background:#fff;color:var(--blue);box-shadow:0 1px 2px rgba(16,24,40,.12)}
+  .vista button .c{font-weight:500;color:var(--muted);margin-left:4px}
+  .vista button.vsel{margin-left:auto}
+  .vista button.vsel.on{background:var(--blue);color:#fff}.vista button.vsel.on .c{color:#dbe7fb}
+  .ressel{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:8px 0;font-size:12.5px}
+  .pager{display:flex;flex-wrap:wrap;gap:6px;align-items:center;justify-content:space-between;margin-top:8px;font-size:12.5px}
+  .pager .pg{display:flex;gap:3px;align-items:center}
+  .pager .pg button{background:#fff;color:var(--blue);border:1px solid #cdd5e1;padding:3px 9px;min-width:30px;font-weight:600}
+  .pager .pg button.on{background:var(--blue);color:#fff;border-color:var(--blue)}
+  .pager .pg button:disabled{color:#98a2b3}
+  .pager select{padding:3px 6px}
+  button.run{background:var(--ok);margin-top:8px;width:100%;padding:9px}
+  button.run:hover{background:#0d6a3c}
   .hidden{display:none!important}
   .sel-count{font-weight:700;color:var(--blue)}
 </style>
@@ -124,6 +140,8 @@
       <div id="oArchivo" style="margin-top:10px">
         <input type="file" id="fScript" accept=".bat,.cmd,.ps1">
         <div class="hint" id="scriptInfo">El script se incrusta en el ejecutor y se lanza en cada tienda.</div>
+        <button class="run" id="btnRunFile">▶ Ejecutar script en <span class="selN">0</span> tiendas</button>
+        <div id="runAlertF"></div>
       </div>
       <div id="oConsola" class="hidden" style="margin-top:10px">
         <div class="row" style="margin-bottom:6px">
@@ -131,6 +149,9 @@
           <label><input type="radio" name="shell" value="ps"> PowerShell</label>
         </div>
         <textarea class="console" id="txtCmd" spellcheck="false" placeholder="sc query APILocalService&#10;dir D:\Despliegues"></textarea>
+        <button class="run" id="btnRunCmd">▶ Ejecutar comando en <span class="selN">0</span> tiendas</button>
+        <div class="hint">Atajo: <b>Ctrl + Enter</b>. Se descarga el ejecutor con este comando; córralo en un PC de la red.</div>
+        <div id="runAlert"></div>
       </div>
       <h3>Opciones de ejecución</h3>
       <div class="kv">
@@ -196,7 +217,9 @@
   <div id="tTiendas">
     <div id="noData" class="empty">Importe el Excel de tiendas para comenzar.</div>
     <div id="selUI" class="hidden">
+      <div class="small muted" style="margin-bottom:6px">Clic en una marca para seleccionarla completa:</div>
       <div class="chips" id="chips"></div>
+      <div class="ressel" id="resSel"></div>
       <div class="filters">
         <label><input type="checkbox" id="fSimph"> Incluir tiendas <b>SIMPHONY</b> <span class="muted" id="cSimph"></span></label>
         <label><input type="checkbox" id="fInact" checked> Excluir cerradas / apagadas <span class="muted" id="cInact"></span></label>
@@ -204,16 +227,17 @@
       </div>
       <div class="row" style="margin-bottom:10px">
         <input type="text" id="buscar" placeholder="Buscar tienda, código o IP…" style="flex:1;min-width:200px">
-        <button class="sec" id="btnTodo">Seleccionar visibles</button>
-        <button class="sec" id="btnNada">Quitar visibles</button>
-        <span>Seleccionadas: <span class="sel-count" id="selCount">0</span></span>
+        <button class="sec" id="btnTodo" title="Selecciona todas las tiendas de la vista y búsqueda actual (todas las páginas)">Seleccionar todo lo filtrado</button>
+        <button class="sec" id="btnNada" title="Quita todas las tiendas de la vista y búsqueda actual (todas las páginas)">Quitar todo lo filtrado</button>
       </div>
+      <div class="vista" id="vista"></div>
       <div class="tbl-wrap">
         <table>
-          <thead><tr><th style="width:34px"><input type="checkbox" id="chkAll"></th><th>Marca</th><th>Tienda</th><th>IP</th><th>Sistema</th><th>Status</th><th>Observación</th></tr></thead>
+          <thead><tr><th style="width:34px"><input type="checkbox" id="chkAll" title="Marcar / desmarcar esta página"></th><th>Marca</th><th>Tienda</th><th>IP</th><th>Sistema</th><th>Status</th><th>Observación</th></tr></thead>
           <tbody id="tbTiendas"></tbody>
         </table>
       </div>
+      <div class="pager" id="pagerT"></div>
     </div>
   </div>
 
@@ -239,6 +263,7 @@
           <tbody id="tbProg"></tbody>
         </table>
       </div>
+      <div class="pager" id="pagerP"></div>
     </div>
     <div id="progEmpty" class="empty">Aún no hay ejecución que mostrar.<br>Genere el ejecutor, córralo y luego vigile su carpeta o cargue el resultado.</div>
   </div>
@@ -283,6 +308,23 @@ let tiendas = [];           // {id,marca,codigo,tienda,ip,sistema,status,obs,ina
 let sel = new Set();
 let archivoSel = null, scriptSel = null;
 let estado = null, dirHandle = null, vigTimer = null, filtroEstado = null;
+let vista = 'todas', pagT = 1, pagP = 1, tamPag = 20;   // vista: 'todas' | 'sel' | nombre de marca
+
+/* paginador reutilizable: devuelve la porción de la página y pinta los controles */
+function paginar(lista, pag, contId, onPage){
+  const total = lista.length, paginas = Math.max(1, Math.ceil(total / tamPag));
+  pag = Math.min(Math.max(1, pag), paginas);
+  const ini = (pag - 1) * tamPag, fin = Math.min(total, ini + tamPag);
+  const nums = [];
+  for (let i = 1; i <= paginas; i++) if (i === 1 || i === paginas || Math.abs(i - pag) <= 2) nums.push(i); else if (nums[nums.length-1] !== '…') nums.push('…');
+  const c = $(contId);
+  c.innerHTML = total ? `<span class="muted">Mostrando <b>${ini + 1}–${fin}</b> de <b>${total}</b></span>
+    <span class="row" style="gap:6px">Ver <select class="tam">${[20,30,50].map(n => `<option ${n===tamPag?'selected':''}>${n}</option>`).join('')}</select> por página</span>
+    <span class="pg"><button data-p="${pag-1}" ${pag===1?'disabled':''}>‹</button>${nums.map(n => n === '…' ? '<span class="muted">…</span>' : `<button data-p="${n}" class="${n===pag?'on':''}">${n}</button>`).join('')}<button data-p="${pag+1}" ${pag===paginas?'disabled':''}>›</button></span>` : '';
+  c.querySelectorAll('button[data-p]').forEach(b => b.onclick = () => onPage(+b.dataset.p));
+  const sl = c.querySelector('select.tam'); if (sl) sl.onchange = () => { tamPag = +sl.value; pagT = 1; pagP = 1; render(); renderProgreso(); };
+  return { items: lista.slice(ini, fin), pag };
+}
 
 /* ------------------------------------------------------------------ importación */
 function headerIdx(row){
@@ -359,8 +401,11 @@ const seleccionadas = () => tiendas.filter(t => sel.has(t.id) && !elegible(t));
 
 function visibles(){
   const q = norm($('buscar').value);
-  return tiendas.filter(t => !q || norm(`${t.tienda} ${t.codigo} ${t.ip} ${t.marca} ${t.obs}`).includes(q));
+  return tiendas.filter(t =>
+    (vista === 'todas' || (vista === 'sel' ? (sel.has(t.id) && !elegible(t)) : t.marca === vista)) &&
+    (!q || norm(`${t.tienda} ${t.codigo} ${t.ip} ${t.marca} ${t.obs}`).includes(q)));
 }
+function setVista(v){ vista = v; pagT = 1; render(); }
 
 function render(){
   const hay = tiendas.length > 0;
@@ -383,11 +428,29 @@ function render(){
     const el = tiendas.filter(t => t.marca === ch.dataset.marca && !elegible(t));
     const todas = el.every(t => sel.has(t.id));
     el.forEach(t => todas ? sel.delete(t.id) : sel.add(t.id));
-    render();
+    if (!todas) vista = ch.dataset.marca; else if (vista === 'sel' && !seleccionadas().length) vista = 'todas';
+    pagT = 1; render();
   });
 
+  // resumen de seleccionadas por marca
+  const selList = seleccionadas();
+  const porMarca = marcas.map(m => [m, selList.filter(t => t.marca === m).length]).filter(x => x[1]);
+  $('resSel').innerHTML = selList.length
+    ? `<b>Seleccionadas: <span class="sel-count">${selList.length}</span></b> → ${porMarca.map(([m,n]) => `<span class="badge b-blue">${esc(m)} ${n}</span>`).join(' ')}
+       <button class="sec" style="padding:3px 9px" id="btnVerSel">Ver seleccionadas</button><button class="danger" id="btnLimpSel">Quitar todas</button>`
+    : '<span class="muted">Ninguna tienda seleccionada.</span>';
+  if ($('btnVerSel')) $('btnVerSel').onclick = () => setVista('sel');
+  if ($('btnLimpSel')) $('btnLimpSel').onclick = () => { sel.clear(); if (vista === 'sel') vista = 'todas'; pagT = 1; render(); };
+
+  // pestañas de vista
+  const tabs = [['todas', 'Todas', tiendas.length], ...marcas.map(m => [m, m, tiendas.filter(t => t.marca === m).length]), ['sel', '✓ Seleccionadas', selList.length]];
+  $('vista').innerHTML = tabs.map(([k, txt, n]) => `<button class="${k===vista?'on':''} ${k==='sel'?'vsel':''}" data-v="${esc(k)}">${esc(txt)}<span class="c">${n}</span></button>`).join('');
+  $('vista').querySelectorAll('button').forEach(b => b.onclick = () => setVista(b.dataset.v));
+
   const vis = visibles();
-  $('tbTiendas').innerHTML = vis.map(t => {
+  const pg = paginar(vis, pagT, 'pagerT', p => { pagT = p; render(); });
+  pagT = pg.pag;
+  $('tbTiendas').innerHTML = pg.items.map(t => {
     const why = elegible(t);
     const on = sel.has(t.id) && !why;
     const sis = t.sistema === 'SIMPHONY' ? '<span class="badge b-vio">SIMPHONY</span>' : '<span class="badge b-blue">PIXEL</span>';
@@ -397,13 +460,13 @@ function render(){
     if (t.obs && !RX_SIMPH.test(t.obs)) avisos.push(`<span class="small">${esc(t.obs.length > 70 ? t.obs.slice(0,70)+'…' : t.obs)}</span>`);
     return `<tr class="${why?'dis':''}"><td><input type="checkbox" data-id="${t.id}" ${on?'checked':''} ${why?'disabled':''}></td>
       <td>${esc(t.marca)}</td><td>${esc(t.tienda)}</td><td class="ip">${esc(t.ip)}</td><td>${sis}</td><td>${esc(t.status)}</td><td>${avisos.join(' ')}</td></tr>`;
-  }).join('') || `<tr><td colspan="7" class="empty">Sin resultados</td></tr>`;
+  }).join('') || `<tr><td colspan="7" class="empty">${vista === 'sel' ? 'No hay tiendas seleccionadas.' : 'Sin resultados'}</td></tr>`;
   $('tbTiendas').querySelectorAll('input[data-id]').forEach(cb => cb.onchange = () => { cb.checked ? sel.add(+cb.dataset.id) : sel.delete(+cb.dataset.id); render(); });
-  const visEl = vis.filter(t => !elegible(t));
+  const visEl = pg.items.filter(t => !elegible(t));
   $('chkAll').checked = visEl.length > 0 && visEl.every(t => sel.has(t.id));
   updCount();
 }
-function updCount(){ const n = seleccionadas().length; $('selCount').textContent = n; $('selBtn').textContent = n; }
+function updCount(){ const n = seleccionadas().length; $('selBtn').textContent = n; document.querySelectorAll('.selN').forEach(e => e.textContent = n); }
 
 /* ------------------------------------------------------------------ acción */
 const val = name => document.querySelector(`input[name="${name}"]:checked`).value;
@@ -445,8 +508,9 @@ async function prepararScript(){
   return { nombre: safeName(scriptSel.name), tipo: ps1 ? 'ps1' : 'bat', origen: 'archivo', bytes };
 }
 
-async function generar(lista){
-  const box = $('genAlert'); box.innerHTML = '';
+async function generar(lista, boxId){
+  ['genAlert','runAlert','runAlertF'].forEach(id => $(id).innerHTML = '');
+  const box = $(boxId || 'genAlert');
   try {
     lista = lista || seleccionadas();
     if (!lista.length) throw new Error('No hay tiendas seleccionadas.');
@@ -517,9 +581,12 @@ function renderProgreso(){
   const otros = Object.keys(cuenta).filter(k => !orden.includes(k));
   $('stats').innerHTML = [...orden.filter(k => cuenta[k]), ...otros].map(k =>
     `<div class="stat ${filtroEstado===k?'on':''}" data-k="${esc(k)}"><b>${cuenta[k]}</b>${badgeEstado(k)}</div>`).join('');
-  $('stats').querySelectorAll('.stat').forEach(s => s.onclick = () => { filtroEstado = filtroEstado === s.dataset.k ? null : s.dataset.k; renderProgreso(); });
+  $('stats').querySelectorAll('.stat').forEach(s => s.onclick = () => { filtroEstado = filtroEstado === s.dataset.k ? null : s.dataset.k; pagP = 1; renderProgreso(); });
+  const filtrados = it.map((x, i) => [x, i]).filter(([x]) => !filtroEstado || x.estado === filtroEstado);
+  const pg = paginar(filtrados, pagP, 'pagerP', p => { pagP = p; renderProgreso(); });
+  pagP = pg.pag;
   const abiertos = new Set([...document.querySelectorAll('#tbProg tr.det:not(.hidden)')].map(r => r.dataset.i));
-  $('tbProg').innerHTML = it.map((x, i) => (filtroEstado && x.estado !== filtroEstado) ? '' : `
+  $('tbProg').innerHTML = pg.items.map(([x, i]) => `
     <tr class="click" data-i="${i}"><td><b>${esc(x.codigo)}</b> ${esc(x.tienda.replace(/^\S+\s*-\s*/, ''))}<div class="small muted">${esc(x.marca)}</div></td>
       <td class="ip">${esc(x.ip)}</td><td>${x.sistema === 'SIMPHONY' ? '<span class="badge b-vio">SIMPHONY</span>' : '<span class="badge b-blue">PIXEL</span>'}</td>
       <td>${badgeEstado(x.estado)}${!FINALES.includes(x.estado) && x.progreso ? `<div class="mini"><div style="width:${x.progreso}%"></div></div>` : ''}</td>
@@ -552,11 +619,16 @@ drop.ondragleave = () => drop.classList.remove('over');
 drop.ondrop = e => { e.preventDefault(); drop.classList.remove('over'); const f = e.dataTransfer.files[0]; if (f) cargarArchivo(f); };
 $('btnLimpiar').onclick = () => { tiendas = []; sel = new Set(); $('fXlsx').value = ''; $('impAlert').innerHTML = ''; $('btnLimpiar').disabled = true;
   $('impInfo').innerHTML = 'Una hoja por marca (BB, CW, PP…). Columnas <b>Tienda</b> e <b>IP</b>; opcionales <b>Status Final</b> y <b>Observaciones</b>.'; render(); };
-['fSimph','fInact','fBloq'].forEach(id => $(id).onchange = render);
-$('buscar').oninput = render;
+['fSimph','fInact','fBloq'].forEach(id => $(id).onchange = () => { pagT = 1; render(); });
+$('buscar').oninput = () => { pagT = 1; render(); };
 $('btnTodo').onclick = () => { visibles().filter(t => !elegible(t)).forEach(t => sel.add(t.id)); render(); };
 $('btnNada').onclick = () => { visibles().forEach(t => sel.delete(t.id)); render(); };
-$('chkAll').onchange = e => { visibles().filter(t => !elegible(t)).forEach(t => e.target.checked ? sel.add(t.id) : sel.delete(t.id)); render(); };
+$('chkAll').onchange = e => {
+  const pg = visibles().slice((pagT - 1) * tamPag, pagT * tamPag);
+  pg.filter(t => !elegible(t)).forEach(t => e.target.checked ? sel.add(t.id) : sel.delete(t.id)); render(); };
+$('btnRunCmd').onclick = () => generar(null, 'runAlert');
+$('btnRunFile').onclick = () => generar(null, 'runAlertF');
+$('txtCmd').onkeydown = e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); generar(null, 'runAlert'); } };
 document.querySelectorAll('input[name=accion],input[name=origen],input[name=destino]').forEach(r => r.onchange = syncAccion);
 $('subFecha').onchange = syncAccion;
 $('fScript').onchange = e => { scriptSel = e.target.files[0] || null; $('scriptInfo').innerHTML = scriptSel ? `<b>${esc(scriptSel.name)}</b> · ${scriptSel.size.toLocaleString('es')} bytes` : 'El script se incrusta en el ejecutor y se lanza en cada tienda.'; };
