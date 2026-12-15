@@ -16,7 +16,8 @@
 #>
 param(
     [switch]$CambiarCredenciales,
-    [int]$Puerto = 8765
+    [int]$Puerto = 8765,
+    [switch]$SinActualizar
 )
 
 $ErrorActionPreference = 'Stop'
@@ -34,6 +35,35 @@ function Write-Titulo($t) { Write-Host ''; Write-Host ('=' * 78) -ForegroundColo
 try { $Host.UI.RawUI.WindowTitle = 'Agente Despliegue Tiendas' } catch {}
 
 Write-Titulo "AGENTE DESPLIEGUE EN TIENDAS  v$Version"
+
+# ---------------------------------------------------------------- actualización automática
+# Descarga la última versión publicada; si es más nueva, reemplaza este archivo y se reinicia.
+$UrlAgente = 'https://nva-15.github.io/Despliegue_Tiendas/Agente.ps1'
+if (-not $SinActualizar -and $PSCommandPath) {
+    try {
+        Write-Host '  Buscando actualizaciones...' -ForegroundColor DarkGray
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072   # TLS 1.2
+        $rq = [Net.HttpWebRequest]::Create($UrlAgente + '?t=' + [DateTime]::Now.Ticks)
+        $rq.Timeout = 8000; $rq.ReadWriteTimeout = 15000
+        $rq.Proxy = [Net.WebRequest]::GetSystemWebProxy(); $rq.Proxy.Credentials = [Net.CredentialCache]::DefaultCredentials
+        $rp = $rq.GetResponse()
+        $ms = New-Object IO.MemoryStream
+        try { $rp.GetResponseStream().CopyTo($ms) } finally { $rp.Close() }
+        $nuevo = $ms.ToArray()
+        $mv = [regex]::Match([Text.Encoding]::UTF8.GetString($nuevo), "Version = '([0-9.]+)'")
+        if ($mv.Success -and [string]::CompareOrdinal($mv.Groups[1].Value, $Version) -gt 0) {
+            Write-Host ("  Actualizando el agente: v{0} -> v{1}" -f $Version, $mv.Groups[1].Value) -ForegroundColor Green
+            [IO.File]::WriteAllBytes($PSCommandPath, $nuevo)
+            $arg = @{ SinActualizar = $true; Puerto = $Puerto }
+            if ($CambiarCredenciales) { $arg.CambiarCredenciales = $true }
+            & $PSCommandPath @arg
+            exit $LASTEXITCODE
+        }
+        Write-Host '  El agente está actualizado.' -ForegroundColor DarkGray
+    } catch {
+        Write-Host ("  No se pudo comprobar actualizaciones ({0}). Se continúa con esta versión." -f $_.Exception.Message) -ForegroundColor DarkYellow
+    }
+}
 
 # ---------------------------------------------------------------- código de vinculación
 $CfgPath = Join-Path $Dir 'agente.json'
@@ -257,17 +287,46 @@ function Invoke-Peticion($hc) {
             Write-Host '  Agente liberado a la fuerza desde la web.' -ForegroundColor Yellow
             Send-Json $hc 200 @{ ok = $true }
         }
+        '/api/apagar' {
+            if (Test-Ocupado) { Send-Json $hc 409 @{ error = 'Hay una ejecución en curso' }; return }
+            Send-Json $hc 200 @{ ok = $true }
+            $script:Apagar = $true
+        }
         default { Send-Json $hc 404 @{ error = 'Ruta no encontrada' } }
     }
 }
 
-$Listener = New-Object Net.HttpListener
-$Listener.Prefixes.Add("http://localhost:$Puerto/")
-try { $Listener.Start() } catch {
-    Write-Host ("  No se pudo abrir el puerto {0}: {1}" -f $Puerto, $_.Exception.Message) -ForegroundColor Red
-    Write-Host '  ¿Ya hay otro agente abierto? Ciérrelo e intente de nuevo.' -ForegroundColor Yellow
-    Read-Host '  Enter para salir'; exit 1
+# Si ya hay otro agente abierto (por ejemplo una versión anterior), se cierra para dejar paso a este.
+function Stop-AgenteAnterior {
+    try {
+        $rq = [Net.HttpWebRequest]::Create("http://localhost:$Puerto/api/apagar")
+        $rq.Method = 'POST'; $rq.Timeout = 3000; $rq.ContentLength = 0; $rq.Headers.Add('X-Token', $Token)
+        $rq.GetResponse().Close()
+        Start-Sleep -Seconds 2
+    } catch {}
+    try {
+        Get-WmiObject Win32_Process -Filter "Name='powershell.exe' OR Name='pwsh.exe'" |
+            Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -match 'Agente[^\\]*\.ps1' } |
+            ForEach-Object { Write-Host ("  Cerrando agente anterior (PID {0})" -f $_.ProcessId) -ForegroundColor Yellow; Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+        Start-Sleep -Seconds 2
+    } catch {}
 }
+
+$Listener = $null
+for ($intento = 1; $intento -le 2 -and -not $Listener; $intento++) {
+    $l = New-Object Net.HttpListener
+    $l.Prefixes.Add("http://localhost:$Puerto/")
+    try { $l.Start(); $Listener = $l } catch {
+        $l.Close()
+        if ($intento -eq 1) { Write-Host '  Hay otro agente abierto en este PC: se cierra para usar esta versión...' -ForegroundColor Yellow; Stop-AgenteAnterior }
+        else {
+            Write-Host ("  No se pudo abrir el puerto {0}: {1}" -f $Puerto, $_.Exception.Message) -ForegroundColor Red
+            Write-Host '  Cierre todas las ventanas del agente (o reinicie sesión) y vuelva a abrir Iniciar-Agente.cmd.' -ForegroundColor Yellow
+            Read-Host '  Enter para salir'; exit 1
+        }
+    }
+}
+$script:Apagar = $false
 
 Write-Host ''
 Write-Host '  Agente listo en este PC.' -ForegroundColor Green
@@ -281,7 +340,7 @@ Write-Host '  Deje esta ventana abierta mientras trabaja. Para cerrar: Ctrl+C o 
 Write-Host '  Esperando órdenes de la web...' -ForegroundColor Cyan
 
 try {
-    while ($Listener.IsListening) {
+    while ($Listener.IsListening -and -not $script:Apagar) {
         $t = $Listener.GetContextAsync()
         while (-not $t.Wait(500)) { Update-Trabajo }
         $hc = $t.Result
@@ -290,6 +349,7 @@ try {
         }
         Update-Trabajo
     }
+    if ($script:Apagar) { Write-Host '  Otro agente (más nuevo) pidió este puerto: cerrando esta ventana.' -ForegroundColor Yellow }
 } finally {
     if ($S.Ctx) { $S.Ctx.Cancelar = $true }
     $Listener.Stop(); $Listener.Close()

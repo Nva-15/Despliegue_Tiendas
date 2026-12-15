@@ -616,7 +616,9 @@ function renderAgente(){
     body.innerHTML = `<div class="small">Equipo <b>${esc(agente.info.equipo || '-')}</b> · credenciales: ${agente.info.usuarios.map(u => `<code>${esc(u)}</code>`).join(' → ')}
       ${agente.info.ocupado ? ' · <span class="badge b-blue">ejecutando</span>' : ''}</div>
       ${(agente.info.version || '') < WEB_VERSION ? `<div class="alert err" style="margin-top:6px"><b>Hay una versión nueva del agente</b> (la suya: ${esc(agente.info.version)}).
-        Descargue de nuevo <a href="Agente.ps1" download>Agente.ps1</a>, reemplace el anterior, cierre la ventana del agente y vuelva a abrir Iniciar-Agente.cmd.</div>` : ''}
+        <ol class="ag-steps"><li><b>Cierre la ventana</b> del agente que está abierta.</li>
+        <li>Descargue <a href="Agente.ps1" download>Agente.ps1</a> y <a href="Iniciar-Agente.cmd" download>Iniciar-Agente.cmd</a> y póngalos en la carpeta del agente, <b>reemplazando</b> los anteriores. Si el navegador lo guardó como <code>Agente (1).ps1</code>, renómbrelo a <code>Agente.ps1</code>.</li>
+        <li>Abra <b>Iniciar-Agente.cmd</b> (no el .ps1). Desde esta versión el agente se actualiza solo al abrirlo.</li></ol></div>` : ''}
       <div class="row" style="margin-top:6px"><button class="danger" id="agDesv">Desvincular</button></div>`;
     $('agDesv').onclick = () => { agente.token = ''; localStorage.removeItem('dt_token'); checkAgente(); };
     return;
