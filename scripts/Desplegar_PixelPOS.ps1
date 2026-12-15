@@ -241,6 +241,27 @@ $carp = @($raizItems | Where-Object { $_.PSIsContainer }).Count
 $arch = @($raizItems | Where-Object { -not $_.PSIsContainer }).Count
 Log ("Contenido en la raiz del paquete: {0} carpeta(s), {1} archivo(s) -> {2}" -f $carp, $arch, (($raizItems | Select-Object -First 12 | ForEach-Object { $_.Name }) -join ', '))
 
+# Si el paquete envuelve todo en una carpeta con el mismo nombre del destino (PixelPOS = D:\PixelPos),
+# se sube su contenido un nivel para que se fusione en la RAIZ de D:\PixelPos (y no en D:\PixelPos\PixelPOS).
+$leaf = Split-Path $Destino -Leaf
+$wrap = @(Get-ChildItem -LiteralPath $Origen -Force | Where-Object { $_.PSIsContainer -and $_.Name -ieq $leaf }) | Select-Object -First 1
+if ($wrap) {
+    Log ("El paquete trae la carpeta '{0}' (= destino): se fusiona su contenido en la raiz de {1}." -f $wrap.Name, $Destino)
+    foreach ($item in @(Get-ChildItem -LiteralPath $wrap.FullName -Force)) {
+        $target = Join-Path $Origen $item.Name
+        if (Test-Path -LiteralPath $target) {
+            # colision con un hermano del mismo nombre: fusionar en vez de fallar
+            if ($item.PSIsContainer) { & robocopy.exe $item.FullName $target /E /MOVE /NFL /NDL /NP /R:2 /W:3 | Out-Null }
+            else { Move-Item -LiteralPath $item.FullName -Destination $target -Force }
+        } else {
+            Move-Item -LiteralPath $item.FullName -Destination $Origen -Force
+        }
+    }
+    Remove-Item -LiteralPath $wrap.FullName -Recurse -Force -ErrorAction SilentlyContinue
+    $raizItems = @(Get-ChildItem -LiteralPath $Origen -Force)
+    Log ("Tras reorganizar, se fusionara: {0}" -f (($raizItems | Select-Object -First 15 | ForEach-Object { $_.Name }) -join ', '))
+}
+
 # ---------- 3. detener servicios y aplicaciones ----------
 Detener-Todo
 
