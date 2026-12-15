@@ -197,16 +197,31 @@ if ($Zip) {
 if (-not $zipItem) { Log "No se encontro ningun .zip en $ZipDir. Copie primero los componentes."; exit 2 }
 Log ("ZIP: {0} ({1:N1} MB, {2})" -f $zipItem.FullName, ($zipItem.Length / 1MB), $zipItem.LastWriteTime)
 
-# ---------- 2. descomprimir ----------
+# ---------- 2. descomprimir (.zip con .NET; .7z/.rar con 7-Zip si está instalado) ----------
 $Extract = Join-Path $ZipDir ('_extract\' + (Get-Date -Format 'yyyyMMdd_HHmmss'))
+$ext = ([IO.Path]::GetExtension($zipItem.Name)).ToLower()
+$sevenZip = $null
+foreach ($cand in @((Join-Path $env:ProgramFiles '7-Zip\7z.exe'), (Join-Path ${env:ProgramFiles(x86)} '7-Zip\7z.exe'))) {
+    if ($cand -and (Test-Path $cand)) { $sevenZip = $cand; break }
+}
+if (-not $sevenZip) { $gc = Get-Command 7z.exe -ErrorAction SilentlyContinue; if ($gc) { $sevenZip = $gc.Source } }
 try {
     New-Item -ItemType Directory -Path $Extract -Force | Out-Null
-    try { Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction Stop; [System.IO.Compression.ZipFile]::ExtractToDirectory($zipItem.FullName, $Extract) }
-    catch {
-        # Respaldo para versiones de Windows sin .NET 4.5: Shell.Application
-        $sh = New-Object -ComObject Shell.Application
-        $sh.NameSpace($Extract).CopyHere($sh.NameSpace($zipItem.FullName).Items(), 0x14)
-        Start-Sleep 2
+    if ($sevenZip) {
+        Log "Descomprimiendo con 7-Zip: $sevenZip"
+        & $sevenZip x -y ('-o' + $Extract) $zipItem.FullName | Out-Null
+        if ($LASTEXITCODE -gt 1) { throw "7-Zip devolvio el codigo $LASTEXITCODE" }   # 0 = OK, 1 = avisos
+    } elseif ($ext -eq '.zip') {
+        try { Add-Type -AssemblyName System.IO.Compression.FileSystem -ErrorAction Stop; [System.IO.Compression.ZipFile]::ExtractToDirectory($zipItem.FullName, $Extract) }
+        catch {
+            # Respaldo para versiones de Windows sin .NET 4.5: Shell.Application
+            $sh = New-Object -ComObject Shell.Application
+            $sh.NameSpace($Extract).CopyHere($sh.NameSpace($zipItem.FullName).Items(), 0x14)
+            Start-Sleep 2
+        }
+    } else {
+        Log ("El archivo es '{0}' y en esta tienda no hay 7-Zip para descomprimirlo. Comprima los componentes en .zip o instale 7-Zip." -f $ext)
+        exit 1
     }
     Log "Descomprimido en: $Extract"
 } catch { Log "ERROR al descomprimir: $(Msg $_)"; exit 1 }

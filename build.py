@@ -22,7 +22,7 @@ def ps(nombre):
 ejecutor = ps('ejecutor.ps1').encode('utf-8')
 
 # script de despliegue de componentes (se incrusta en la web para el "despliegue automático")
-deploy = b'\xef\xbb\xbf' + (root / 'scripts/Desplegar_PixelPOS.ps1').read_text(encoding='utf-8').replace('\r\n', '\n').replace('\n', '\r\n').encode('utf-8')
+deploy = b'\xef\xbb\xbf' + (root / 'scripts/Desplegar_PixelPOS.ps1').read_text(encoding='utf-8-sig').replace('\r\n', '\n').replace('\n', '\r\n').encode('utf-8')
 
 html = (src / 'index.html').read_text(encoding='utf-8')
 lib = (root / 'vendor/xlsx.full.min.js').read_text(encoding='utf-8').replace('</script', '<\\/script')
