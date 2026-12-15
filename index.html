@@ -153,8 +153,8 @@
     <!-- DESPLEGAR COMPONENTES -->
     <div class="panel" id="pDesplegar">
       <h3 style="margin-top:0">Componentes a desplegar (.zip)</h3>
-      <input type="file" id="fZip" accept=".zip">
-      <div class="hint" id="zipInfo">Se copia a <code id="zipRuta"></code> y se fusiona en <code>D:\PixelPos</code>: reemplaza los archivos del mismo nombre, agrega los nuevos y <b>nunca borra</b> los demás.</div>
+      <input type="file" id="fZip">
+      <div class="hint" id="zipInfo">Elija el <b>.zip</b> de componentes. Se copia a <code id="zipRuta"></code> y se fusiona en <code>D:\PixelPos</code>: reemplaza los archivos del mismo nombre, agrega los nuevos y <b>nunca borra</b> los demás.</div>
       <h3>¿Qué hacer en la tienda?</h3>
       <div class="seg seg2">
         <label><input type="radio" name="modo" value="auto" checked>Copiar y ejecutar</label>
@@ -691,7 +691,7 @@ async function generar(lista, boxId){
 
 /* ------------------------------------------------------------------ agente local */
 const AGENTE = 'http://localhost:8765';
-const WEB_VERSION = '2026.12.15.2258';
+const WEB_VERSION = '2026.12.15.2309';
 const agente = { ping: false, ok: false, info: null, error: '', token: localStorage.getItem('dt_token') || '' };
 let pollTimer = null;
 
