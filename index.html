@@ -66,7 +66,12 @@
   .chip.part{border-color:#8fb0e3;background:#f5f9ff}
   .chip .c{font-size:11.5px;color:var(--muted)}
   .filters{display:flex;flex-wrap:wrap;gap:6px 18px;margin:12px 0}
-  .tbl-wrap{border:1px solid var(--line);border-radius:8px;overflow:auto;max-height:calc(100vh - 300px);min-height:160px}
+  .tbl-wrap{border:1px solid var(--line);border-radius:8px;overflow:auto;flex:1 1 auto;min-height:120px}
+  /* la tarjeta derecha ocupa el alto de la pantalla y la tabla se estira hasta el fondo */
+  #tablaCard{display:flex;flex-direction:column;height:calc(100vh - 24px)}
+  #tTiendas,#tProgreso{flex:1;min-height:0;display:flex;flex-direction:column}
+  #selUI,#progUI{flex:1;min-height:0;display:flex;flex-direction:column}
+  @media (max-width:1000px){#tablaCard{height:auto}.tbl-wrap{flex:none;max-height:calc(100vh - 160px)}}
   table{border-collapse:collapse;width:100%}
   th,td{padding:7px 10px;border-bottom:1px solid #edf0f5;text-align:left;vertical-align:top}
   th{position:sticky;top:0;background:#f6f8fb;font-size:11.5px;text-transform:uppercase;letter-spacing:.02em;color:#475467;z-index:1}
@@ -268,7 +273,7 @@
 </div>
 
 <!-- ======================================================= COLUMNA DERECHA -->
-<div class="card" style="min-height:calc(100vh - 28px)">
+<div class="card" id="tablaCard">
   <div class="tabs">
     <button class="on" data-tab="tTiendas">Selección de tiendas</button>
     <button data-tab="tProgreso">Progreso de ejecución <span class="badge" id="progBadge" style="margin-left:6px">Sin datos</span></button>
@@ -691,7 +696,7 @@ async function generar(lista, boxId){
 
 /* ------------------------------------------------------------------ agente local */
 const AGENTE = 'http://localhost:8765';
-const WEB_VERSION = '2026.12.16.1315';
+const WEB_VERSION = '2026.12.16.1331';
 const agente = { ping: false, ok: false, info: null, error: '', token: localStorage.getItem('dt_token') || '' };
 let pollTimer = null;
 
