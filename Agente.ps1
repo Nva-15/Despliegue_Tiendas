@@ -21,7 +21,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$Version = '2026.12.16.0018'
+$Version = '2026.12.16.0032'
 $Origenes = @('https://nva-15.github.io', 'null')     # 'null' = web abierta como archivo local (index.html)
 
 $Base = $env:LOCALAPPDATA

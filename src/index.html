@@ -13,10 +13,10 @@
   }
   *{box-sizing:border-box}
   body{margin:0;font:13px/1.45 "Segoe UI",system-ui,-apple-system,Arial,sans-serif;color:var(--text);background:var(--bg)}
-  .wrap{display:grid;grid-template-columns:400px 1fr;gap:14px;padding:14px;align-items:start;min-height:100vh}
+  .wrap{display:grid;grid-template-columns:400px 1fr;gap:12px;padding:12px;align-items:start;min-height:100vh}
   @media (max-width:1000px){.wrap{grid-template-columns:1fr}}
-  .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 16px;margin-bottom:14px;box-shadow:0 1px 2px rgba(16,24,40,.04)}
-  h2{display:flex;align-items:center;gap:9px;margin:0 0 12px;font-size:16px;font-weight:600}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:11px 14px;margin-bottom:10px;box-shadow:0 1px 2px rgba(16,24,40,.04)}
+  h2{display:flex;align-items:center;gap:9px;margin:0 0 9px;font-size:16px;font-weight:600}
   h2 .n{display:inline-grid;place-items:center;width:24px;height:24px;border-radius:50%;background:var(--blue);color:#fff;font-size:12px;font-weight:700;flex:none}
   h3{font-size:13px;margin:14px 0 6px;font-weight:600}
   .muted{color:var(--muted)} .small{font-size:12px}
@@ -171,7 +171,6 @@
         <button class="danger" id="btnRevertir" style="margin-top:8px;padding:7px 12px;font-size:13px">↩ Revertir en <span class="selN">0</span> tiendas</button>
         <div id="revAlert"></div>
       </details>
-      <div class="hint" style="margin-top:8px">Las apps las <b>reabre la tienda a mano</b>: <b>impPixel</b> (y <b>ImpresionEtiqueta</b> en Papa Johns).</div>
     </div>
 
     <!-- EJECUTAR -->
@@ -232,15 +231,15 @@
       <div class="kv" style="margin-top:8px">
         <span>Método</span>
         <select id="metodo">
-          <option value="tarea">Tarea programada (recomendado con antivirus EDR)</option>
+          <option value="tarea">Tarea programada (recom. con EDR)</option>
           <option value="smb">Servicio temporal por SMB</option>
           <option value="winrm">WinRM (si está habilitado)</option>
         </select>
-        <div class="hint" id="metodoHint"></div>
-        <span>Tiempo máximo</span>
-        <span><input type="number" id="timeout" value="600" min="30" step="30"> segundos por tienda</span>
+        <span>Tiempo máx.</span>
+        <span><input type="number" id="timeout" value="600" min="30" step="30"> seg/tienda</span>
       </div>
-      <div class="opt" style="margin-top:8px"><input type="checkbox" id="conservar"><label for="conservar">Conservar script y log en <code>D:\Despliegues\_scripts</code></label></div>
+      <div class="hint" id="metodoHint" style="margin-top:6px"></div>
+      <div class="opt" style="margin-top:6px"><input type="checkbox" id="conservar"><label for="conservar">Conservar script y log en <code>D:\Despliegues\_scripts</code></label></div>
     </details>
   </div>
 
@@ -913,9 +912,9 @@ $('btnRunFile').onclick = () => ejecutar('runAlertF');
 $('txtCmd').onkeydown = e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); ejecutar('runAlert'); } };
 document.querySelectorAll('input[name=accion],input[name=origen],input[name=destino],input[name=modo]').forEach(r => r.onchange = syncAccion);
 $('metodo').onchange = () => { const m = $('metodo').value;
-  $('metodoHint').innerHTML = m === 'tarea' ? 'Crea una tarea programada que corre el script localmente en la tienda (como SYSTEM). Es la que mejor convive con antivirus EDR como SentinelOne.'
-    : m === 'winrm' ? 'Usa PowerShell Remoting. Requiere WinRM habilitado (puerto 5985) en la tienda.'
-    : 'Crea un servicio temporal (como PsExec). Algunos antivirus EDR lo bloquean como actividad remota.'; };
+  $('metodoHint').innerHTML = m === 'tarea' ? 'Corre como SYSTEM en la tienda. La mejor con antivirus EDR.'
+    : m === 'winrm' ? 'Requiere WinRM habilitado (puerto 5985) en la tienda.'
+    : 'Servicio temporal; algunos antivirus EDR lo bloquean.'; };
 $('metodo').onchange();
 $('subFecha').onchange = syncAccion;
 $('fScript').onchange = e => { scriptSel = e.target.files[0] || null; $('scriptInfo').innerHTML = scriptSel ? `<b>${esc(scriptSel.name)}</b> · ${scriptSel.size.toLocaleString('es')} bytes` : 'El script se incrusta en el ejecutor y se lanza en cada tienda.'; };
