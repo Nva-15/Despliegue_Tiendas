@@ -130,13 +130,16 @@
 
   <div class="card">
     <h2><span class="n">1</span>Importar listado de tiendas</h2>
-    <div class="drop" id="drop">
-      <b>Seleccione o arrastre el archivo .xlsx</b>
-      <input type="file" id="fXlsx" accept=".xlsx,.xls,.xlsm,.csv">
+    <div id="dropWrap">
+      <div class="drop" id="drop">
+        <b>Seleccione o arrastre el archivo .xlsx</b>
+        <input type="file" id="fXlsx" accept=".xlsx,.xls,.xlsm,.csv">
+      </div>
+      <div class="hint" style="margin-top:6px">Una hoja por marca (BB, CW, PP…). Columnas <b>Tienda</b> e <b>IP</b>.</div>
     </div>
-    <div class="row" style="margin-top:10px">
-      <button class="danger" id="btnLimpiar" disabled>Limpiar listado</button>
-      <span class="small muted" id="impInfo">Una hoja por marca (BB, CW, PP…). Columnas <b>Tienda</b> e <b>IP</b>; opcionales <b>Status Final</b> y <b>Observaciones</b>.</span>
+    <div class="row" style="margin-top:8px">
+      <span class="small" id="impInfo"></span>
+      <button class="danger" id="btnLimpiar" disabled style="margin-left:auto">Limpiar</button>
     </div>
     <div id="impAlert"></div>
   </div>
@@ -418,10 +421,11 @@ function cargarArchivo(file){
       tiendas = out; sel = new Set();
       guardarLista(file.name);
       const malas = out.filter(t => !t.ipOk).length, dups = out.filter(t => t.dup).length;
-      $('impInfo').innerHTML = `<b>${out.length}</b> tiendas de <b>${esc(file.name)}</b>`;
-      $('impAlert').innerHTML = `<div class="alert ok">Hojas leídas: ${esc(hojas.join(', '))}</div>` +
+      $('impInfo').innerHTML = `✓ <b>${out.length}</b> tiendas · ${esc(file.name)} <span class="muted">(${esc(hojas.join(', '))})</span>`;
+      $('impAlert').innerHTML =
         (malas ? `<div class="alert err">${malas} filas con IP inválida (no se pueden seleccionar).</div>` : '') +
         (dups ? `<div class="alert err">${dups} filas con IP repetida (marcadas en la tabla).</div>` : '');
+      $('dropWrap').classList.add('hidden');
       $('btnLimpiar').disabled = false;
       render();
     } catch (err) { $('impAlert').innerHTML = `<div class="alert err">No se pudo leer el archivo: ${esc(err.message)}</div>`; }
@@ -515,7 +519,8 @@ function restaurarLista(){
     if (!d || !d.tiendas?.length) return;
     tiendas = d.tiendas;
     sel = new Set(JSON.parse(localStorage.getItem('dt_sel') || '[]'));
-    $('impInfo').innerHTML = `<b>${tiendas.length}</b> tiendas de <b>${esc(d.nombre)}</b> <span class="muted">(importado ${esc(d.fecha)})</span>`;
+    $('impInfo').innerHTML = `✓ <b>${tiendas.length}</b> tiendas · ${esc(d.nombre)} <span class="muted">(importado ${esc(d.fecha)})</span>`;
+    $('dropWrap').classList.add('hidden');
     $('btnLimpiar').disabled = false;
   } catch {}
 }
@@ -544,8 +549,8 @@ function syncAccion(){
   // DESPLEGAR: ruta del zip y ayuda del modo
   if ($('zipRuta')) $('zipRuta').textContent = 'D:\\Despliegues\\' + hoy + '\\' + (zipSel ? zipSel.name : 'componentes.zip');
   $('modoHint').innerHTML = val('modo') === 'solo'
-    ? 'Solo deja el .zip en la tienda (listo para desplegar después). No detiene servicios ni fusiona.'
-    : 'Copia el .zip y luego, en la tienda: detiene servicios/apps, respalda, fusiona en <code>D:\\PixelPos</code> y reinicia servicios.';
+    ? 'Solo deja el .zip en la tienda, sin ejecutar.'
+    : 'Respalda, fusiona en <code>D:\\PixelPos</code> y reinicia servicios.';
   const verbo = {desplegar:'Desplegar', script:'Ejecutar', copiar:'Copiar', depurar:'Depurar'}[a] || 'Ejecutar';
   if ($('btnEjecVerbo')) $('btnEjecVerbo').textContent = verbo;
 }
@@ -693,14 +698,13 @@ function renderAgente(){
   const b = $('agBadge'), body = $('agBody');
   if (agente.ok){
     b.className = 'badge b-ok'; b.innerHTML = '<span class="dot"></span>Conectado';
-    body.innerHTML = `<div class="small">Equipo <b>${esc(agente.info.equipo || '-')}</b> · credenciales: <b>${agente.info.credenciales ?? agente.info.usuarios.length}</b> (${[...new Set(agente.info.usuarios)].map(u => `<code>${esc(u)}</code>`).join(', ')})
-      ${agente.info.ocupado ? ' · <span class="badge b-blue">ejecutando</span>' : ''}</div>
+    body.innerHTML = `<div class="row" style="justify-content:space-between;gap:8px">
+      <span class="small">Equipo <b>${esc(agente.info.equipo || '-')}</b>${agente.info.ocupado ? ' · <span class="badge b-blue">ejecutando</span>' : ''}</span>
+      <button class="danger" id="agDesv">Desvincular</button></div>
       ${(agente.info.version || '') < WEB_VERSION ? `<div class="alert err" style="margin-top:6px"><b>Hay una versión nueva del agente</b> (la suya: ${esc(agente.info.version)}).
         <ol class="ag-steps"><li><b>Cierre la ventana</b> del agente que está abierta.</li>
         <li>Descargue <a href="Agente.ps1" download>Agente.ps1</a> y <a href="Iniciar-Agente.cmd" download>Iniciar-Agente.cmd</a> y póngalos en la carpeta del agente, <b>reemplazando</b> los anteriores. Si el navegador lo guardó como <code>Agente (1).ps1</code>, renómbrelo a <code>Agente.ps1</code>.</li>
-        <li>Abra <b>Iniciar-Agente.cmd</b> (no el .ps1). Desde esta versión el agente se actualiza solo al abrirlo.</li></ol></div>` : ''}
-      <div class="row" style="margin-top:6px"><button class="danger" id="agDesv">Desvincular</button></div>
-      <div class="hint">¿Una tienda con otra contraseña de administrador? Cierre el agente y ábralo con <code>Iniciar-Agente.cmd -CambiarCredenciales</code> (o use <b>Gestionar-Credenciales.cmd</b>) para agregar más.</div>`;
+        <li>Abra <b>Iniciar-Agente.cmd</b> (no el .ps1). Desde esta versión el agente se actualiza solo al abrirlo.</li></ol></div>` : ''}`;
     $('agDesv').onclick = () => { agente.token = ''; localStorage.removeItem('dt_token'); checkAgente(); };
     return;
   }
@@ -899,7 +903,7 @@ drop.ondragover = e => { e.preventDefault(); drop.classList.add('over'); };
 drop.ondragleave = () => drop.classList.remove('over');
 drop.ondrop = e => { e.preventDefault(); drop.classList.remove('over'); const f = e.dataTransfer.files[0]; if (f) cargarArchivo(f); };
 $('btnLimpiar').onclick = () => { tiendas = []; sel = new Set(); localStorage.removeItem('dt_lista'); localStorage.removeItem('dt_sel'); $('fXlsx').value = ''; $('impAlert').innerHTML = ''; $('btnLimpiar').disabled = true;
-  $('impInfo').innerHTML = 'Una hoja por marca (BB, CW, PP…). Columnas <b>Tienda</b> e <b>IP</b>; opcionales <b>Status Final</b> y <b>Observaciones</b>.'; render(); };
+  $('impInfo').innerHTML = ''; $('dropWrap').classList.remove('hidden'); render(); };
 ['fSimph','fInact','fBloq'].forEach(id => $(id).onchange = () => { pagT = 1; render(); });
 $('buscar').oninput = () => { pagT = 1; render(); };
 $('btnTodo').onclick = () => { visibles().filter(t => !elegible(t)).forEach(t => sel.add(t.id)); render(); };
