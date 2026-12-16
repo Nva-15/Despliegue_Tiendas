@@ -871,14 +871,20 @@ function renderProgreso(){
   const pg = paginar(filtrados, pagP, 'pagerP', p => { pagP = p; renderProgreso(); });
   pagP = pg.pag;
   const abiertos = new Set([...document.querySelectorAll('#tbProg tr.det:not(.hidden)')].map(r => r.dataset.i));
+  const consAb = new Set([...document.querySelectorAll('#tbProg details.cons[open]')].map(d => d.dataset.i));
   $('tbProg').innerHTML = pg.items.map(([x, i]) => `
     <tr class="click" data-i="${i}"><td><b>${esc(x.codigo)}</b> ${esc(x.tienda.replace(/^\S+\s*-\s*/, ''))}<div class="small muted">${esc(x.marca)}</div></td>
       <td class="ip">${esc(x.ip)}</td><td>${x.sistema === 'SIMPHONY' ? '<span class="badge b-vio">SIMPHONY</span>' : '<span class="badge b-blue">PIXEL</span>'}</td>
       <td>${badgeEstado(x.estado)}${!FINALES.includes(x.estado) && x.progreso ? `<div class="mini"><div style="width:${x.progreso}%"></div></div>` : ''}</td>
       <td class="small">${esc(x.credencial)}</td><td>${celdaDetalle(x)}</td></tr>
-    <tr class="det ${abiertos.has(String(i)) || (x.estado === 'Ejecutando' && x.salida) ? '' : 'hidden'}" data-i="${i}"><td colspan="6">
-      <div class="row" style="justify-content:space-between"><div class="small muted">Inicio ${esc(x.inicio)} · Fin ${esc(x.fin)}</div>${x.salida ? `<button class="sec" style="padding:3px 9px;font-size:12px" onclick="copiarPre(this)">📋 Copiar salida</button>` : ''}</div>${panelCambios(x)}${x.salida ? `<pre class="out">${esc(x.salida)}</pre>` : '<div class="small muted">Sin salida registrada.</div>'}</td></tr>`).join('');
-  $('tbProg').querySelectorAll('tr.click').forEach(r => r.onclick = () => r.nextElementSibling.classList.toggle('hidden'));
+    <tr class="det ${abiertos.has(String(i)) ? '' : 'hidden'}" data-i="${i}"><td colspan="6">
+      <div class="small muted">Inicio ${esc(x.inicio)} · Fin ${esc(x.fin)}</div>${panelCambios(x)}
+      ${x.salida ? `<details class="alt cons" data-i="${i}" ${consAb.has(String(i)) ? 'open' : ''} style="margin-top:6px">
+          <summary>Ver consola${FINALES.includes(x.estado) ? '' : ' (salida en vivo)'}</summary>
+          <div class="row" style="justify-content:flex-end;margin-top:4px"><button class="sec" style="padding:3px 9px;font-size:12px" onclick="copiarPre(this)">📋 Copiar salida</button></div>
+          <pre class="out">${esc(x.salida)}</pre>
+        </details>` : '<div class="small muted" style="margin-top:6px">Sin salida todavía.</div>'}</td></tr>`).join('');
+  $('tbProg').querySelectorAll('tr.click').forEach(r => r.onclick = e => { if (e.target.closest('details')) return; r.nextElementSibling.classList.toggle('hidden'); });
   $('btnXlsx').disabled = false;
   $('btnReint').disabled = !(term && it.some(x => !['Completado','Omitido','No aplica'].includes(x.estado)));
 }
