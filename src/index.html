@@ -806,6 +806,51 @@ function copiarPre(btn){
   if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(pre.textContent).then(done).catch(() => selText(pre));
   else selText(pre);
 }
+/* Parsea la salida de un despliegue para separar "reemplazados" y "agregados" */
+function resumenDesp(x){
+  const sal = x.salida || '';
+  const mk = sal.match(/CAMBIOS:\s*reemplazados=(\d+)\s+agregados=(\d+)/i);
+  if (!mk) return null;
+  const lines = sal.split(/\r?\n/).map(l => l.replace(/^\s*\[[^\]]*\]\s*/, '').trim());
+  const pick = re => { const l = lines.filter(z => re.test(z)).pop(); return l ? l.replace(re, '').trim() : ''; };
+  let res = pick(/^.*?RESULTADO:\s*/);
+  res = res.replace(/\.?\s*Reabrir en tienda:.*$/i, '').trim();
+  return {
+    rep: +mk[1], add: +mk[2], resultado: res,
+    reabrir: pick(/^.*?Reabrir en tienda:\s*/i),
+    repList: pick(/^Reemplazados\s*\(\d+\):\s*/i),
+    addList: pick(/^Agregados\s*\(\d+\):\s*/i)
+  };
+}
+/* Celda DETALLE ordenada: titular + notas de reemplazados/agregados */
+function celdaDetalle(x){
+  const r = resumenDesp(x);
+  if (r){
+    const ok = x.estado === 'Completado';
+    return `<div class="small" style="font-weight:600;color:${ok ? 'var(--ok)' : 'var(--err)'}">${esc(r.resultado || x.detalle || '')}</div>`
+      + `<div class="row" style="gap:5px;margin-top:4px">`
+      + `<span class="badge b-ok" title="Archivos que ya existian y se reemplazaron (su version anterior quedo en el respaldo)">&#8635; ${r.rep} reemplazados</span>`
+      + `<span class="badge b-blue" title="Archivos nuevos que antes no estaban y se agregaron">&#43; ${r.add} agregados</span>`
+      + `</div>`
+      + (r.reabrir ? `<div class="small muted" style="margin-top:3px">Reabrir a mano: <b>${esc(r.reabrir)}</b></div>` : '');
+  }
+  return `<span class="small">${esc(x.detalle || '')}</span>`;
+}
+/* Panel expandido: dos notas separadas con la lista de archivos */
+function panelCambios(x){
+  const r = resumenDesp(x);
+  if (!r) return '';
+  const caja = (titulo, color, n, lista, desc) =>
+    `<div style="flex:1;min-width:230px;border:1px solid ${color};border-radius:8px;padding:8px 10px;background:#fff">`
+    + `<div style="font-weight:700;color:${color}">${titulo}: ${n}</div>`
+    + `<div class="small muted" style="margin:2px 0 5px">${desc}</div>`
+    + (lista ? `<div class="small" style="word-break:break-word;line-height:1.5">${esc(lista)}</div>` : '<div class="small muted">—</div>')
+    + `</div>`;
+  return `<div class="row" style="gap:10px;align-items:stretch;margin:6px 0 2px">`
+    + caja('&#8635; Reemplazados', 'var(--ok)', r.rep, r.repList, 'Ya existian en D:\\PixelPos; su version anterior se guardo en el respaldo (se puede revertir).')
+    + caja('&#43; Agregados', 'var(--blue)', r.add, r.addList, 'Archivos nuevos que antes no estaban en la tienda.')
+    + `</div>`;
+}
 function renderProgreso(){
   if (!estado) return;
   $('progEmpty').classList.add('hidden'); $('progUI').classList.remove('hidden');
@@ -831,9 +876,9 @@ function renderProgreso(){
     <tr class="click" data-i="${i}"><td><b>${esc(x.codigo)}</b> ${esc(x.tienda.replace(/^\S+\s*-\s*/, ''))}<div class="small muted">${esc(x.marca)}</div></td>
       <td class="ip">${esc(x.ip)}</td><td>${x.sistema === 'SIMPHONY' ? '<span class="badge b-vio">SIMPHONY</span>' : '<span class="badge b-blue">PIXEL</span>'}</td>
       <td>${badgeEstado(x.estado)}${!FINALES.includes(x.estado) && x.progreso ? `<div class="mini"><div style="width:${x.progreso}%"></div></div>` : ''}</td>
-      <td class="small">${esc(x.credencial)}</td><td class="small">${esc(x.detalle)}</td></tr>
+      <td class="small">${esc(x.credencial)}</td><td>${celdaDetalle(x)}</td></tr>
     <tr class="det ${abiertos.has(String(i)) || (x.estado === 'Ejecutando' && x.salida) ? '' : 'hidden'}" data-i="${i}"><td colspan="6">
-      <div class="row" style="justify-content:space-between"><div class="small muted">Inicio ${esc(x.inicio)} · Fin ${esc(x.fin)}</div>${x.salida ? `<button class="sec" style="padding:3px 9px;font-size:12px" onclick="copiarPre(this)">📋 Copiar salida</button>` : ''}</div>${x.salida ? `<pre class="out">${esc(x.salida)}</pre>` : '<div class="small muted">Sin salida registrada.</div>'}</td></tr>`).join('');
+      <div class="row" style="justify-content:space-between"><div class="small muted">Inicio ${esc(x.inicio)} · Fin ${esc(x.fin)}</div>${x.salida ? `<button class="sec" style="padding:3px 9px;font-size:12px" onclick="copiarPre(this)">📋 Copiar salida</button>` : ''}</div>${panelCambios(x)}${x.salida ? `<pre class="out">${esc(x.salida)}</pre>` : '<div class="small muted">Sin salida registrada.</div>'}</td></tr>`).join('');
   $('tbProg').querySelectorAll('tr.click').forEach(r => r.onclick = () => r.nextElementSibling.classList.toggle('hidden'));
   $('btnXlsx').disabled = false;
   $('btnReint').disabled = !(term && it.some(x => !['Completado','Omitido','No aplica'].includes(x.estado)));
@@ -925,10 +970,10 @@ $('fRes').onchange = async e => {
 };
 $('btnXlsx').onclick = () => {
   if (!estado) return;
-  const rows = estado.items.map(x => ({ Marca: x.marca, Codigo: x.codigo, Tienda: x.tienda, IP: x.ip, Sistema: x.sistema, Estado: x.estado,
-    Credencial: x.credencial, Detalle: x.detalle, Inicio: x.inicio, Fin: x.fin, Salida: (x.salida || '').slice(0, 32000) }));
+  const rows = estado.items.map(x => { const r = resumenDesp(x); return { Marca: x.marca, Codigo: x.codigo, Tienda: x.tienda, IP: x.ip, Sistema: x.sistema, Estado: x.estado,
+    Credencial: x.credencial, Reemplazados: r ? r.rep : '', Agregados: r ? r.add : '', Detalle: x.detalle, Inicio: x.inicio, Fin: x.fin, Salida: (x.salida || '').slice(0, 32000) }; });
   const ws = XLSX.utils.json_to_sheet(rows);
-  ws['!cols'] = [{wch:12},{wch:8},{wch:34},{wch:14},{wch:10},{wch:20},{wch:12},{wch:70},{wch:19},{wch:19},{wch:60}];
+  ws['!cols'] = [{wch:12},{wch:8},{wch:34},{wch:14},{wch:10},{wch:20},{wch:12},{wch:13},{wch:11},{wch:70},{wch:19},{wch:19},{wch:60}];
   ws['!autofilter'] = { ref: ws['!ref'] };
   const m = estado.meta || {};
   const res = Object.entries(estado.items.reduce((a, x) => (a[x.estado] = (a[x.estado] || 0) + 1, a), {})).map(([Estado, Tiendas]) => ({Estado, Tiendas}));

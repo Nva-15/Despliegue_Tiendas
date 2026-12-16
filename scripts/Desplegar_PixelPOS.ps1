@@ -277,6 +277,7 @@ try {
     Log "---------- Respaldo previo en $Bdir ----------"
     $origLen = $Origen.TrimEnd('\').Length
     $nuevosRel = New-Object System.Collections.ArrayList
+    $repRel    = New-Object System.Collections.ArrayList
     foreach ($f in @(Get-ChildItem -LiteralPath $Origen -Recurse -Force -ErrorAction SilentlyContinue)) {
         if ($f.PSIsContainer) { continue }
         $rel  = $f.FullName.Substring($origLen).TrimStart('\')
@@ -285,7 +286,7 @@ try {
             $bt = Join-Path $BkRep $rel
             $btDir = Split-Path $bt -Parent
             if (-not (Test-Path -LiteralPath $btDir)) { New-Item -ItemType Directory -Path $btDir -Force | Out-Null }
-            try { Copy-Item -LiteralPath $dest -Destination $bt -Force -ErrorAction Stop; $reemplazados++ }
+            try { Copy-Item -LiteralPath $dest -Destination $bt -Force -ErrorAction Stop; $reemplazados++; [void]$repRel.Add($rel) }
             catch { Log ("Aviso: no se pudo respaldar {0}: {1}" -f $dest, (Msg $_)) }
         } else {
             [void]$nuevosRel.Add($rel); $agregados++
@@ -327,10 +328,19 @@ $Fallos = Verificar
 try { Remove-Item -LiteralPath $Extract -Recurse -Force -ErrorAction SilentlyContinue } catch {}
 
 $apps = Aviso-Reabrir
+$camb = "{0} reemplazados, {1} agregados" -f $reemplazados, $agregados
+$listaRep = @($repRel    | Select-Object -First 40)
+$listaAdd = @($nuevosRel | Select-Object -First 40)
+Log "========================================"
+Log "RESUMEN DE CAMBIOS EN $Destino"
+Log ("CAMBIOS: reemplazados={0} agregados={1}" -f $reemplazados, $agregados)
+Log ("Reemplazados ({0}): {1}{2}" -f $reemplazados, (($listaRep) -join ', '), $(if ($reemplazados -gt $listaRep.Count) { " ... y {0} mas" -f ($reemplazados - $listaRep.Count) } else { '' }))
+Log ("Agregados ({0}): {1}{2}" -f $agregados, (($listaAdd) -join ', '), $(if ($agregados -gt $listaAdd.Count) { " ... y {0} mas" -f ($agregados - $listaAdd.Count) } else { '' }))
+Log "========================================"
 Log "Log: $LogFile"
 Log ("Respaldo para revertir: {0}" -f $Bdir)
-if ($rc -ge 8)     { Log ("RESULTADO: ERROR al copiar los componentes. Reabrir en tienda: {0}" -f $apps); exit 1 }
-if ($Fallos -gt 0) { Log ("RESULTADO: componentes copiados, pero {0} servicio(s) no quedaron en ejecucion. Reabrir en tienda: {1}" -f $Fallos, $apps); exit 1 }
-if ($Errores -gt 0) { Log ("RESULTADO: despliegue completado con {0} aviso(s). Reabrir en tienda: {1}" -f $Errores, $apps); exit 0 }
-Log ("RESULTADO: COMPONENTES DESPLEGADOS Y SERVICIOS EN EJECUCION. Reabrir en tienda: {0}" -f $apps)
+if ($rc -ge 8)     { Log ("RESULTADO: ERROR al copiar los componentes ({0}). Reabrir en tienda: {1}" -f $camb, $apps); exit 1 }
+if ($Fallos -gt 0) { Log ("RESULTADO: componentes copiados ({0}), pero {1} servicio(s) no quedaron en ejecucion. Reabrir en tienda: {2}" -f $camb, $Fallos, $apps); exit 1 }
+if ($Errores -gt 0) { Log ("RESULTADO: despliegue completado con {0} aviso(s) ({1}). Reabrir en tienda: {2}" -f $Errores, $camb, $apps); exit 0 }
+Log ("RESULTADO: COMPONENTES DESPLEGADOS Y SERVICIOS EN EJECUCION ({0}). Reabrir en tienda: {1}" -f $camb, $apps)
 exit 0
