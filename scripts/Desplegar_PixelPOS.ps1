@@ -292,7 +292,9 @@ try {
             [void]$nuevosRel.Add($rel); $agregados++
         }
     }
-    if ($nuevosRel.Count -gt 0) { Set-Content -LiteralPath $BkAdd -Value $nuevosRel -Encoding UTF8 }
+    # listas completas de detalle, guardadas en la carpeta de respaldo de la tienda
+    Set-Content -LiteralPath (Join-Path $Bdir 'reemplazados.txt') -Value @($repRel)    -Encoding UTF8
+    Set-Content -LiteralPath $BkAdd                               -Value @($nuevosRel) -Encoding UTF8
     $manifest = @(
         "Fecha      : $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')",
         "Equipo     : $env:COMPUTERNAME",
@@ -329,13 +331,10 @@ try { Remove-Item -LiteralPath $Extract -Recurse -Force -ErrorAction SilentlyCon
 
 $apps = Aviso-Reabrir
 $camb = "{0} reemplazados, {1} agregados" -f $reemplazados, $agregados
-$listaRep = @($repRel    | Select-Object -First 40)
-$listaAdd = @($nuevosRel | Select-Object -First 40)
 Log "========================================"
 Log "RESUMEN DE CAMBIOS EN $Destino"
 Log ("CAMBIOS: reemplazados={0} agregados={1}" -f $reemplazados, $agregados)
-Log ("Reemplazados ({0}): {1}{2}" -f $reemplazados, (($listaRep) -join ', '), $(if ($reemplazados -gt $listaRep.Count) { " ... y {0} mas" -f ($reemplazados - $listaRep.Count) } else { '' }))
-Log ("Agregados ({0}): {1}{2}" -f $agregados, (($listaAdd) -join ', '), $(if ($agregados -gt $listaAdd.Count) { " ... y {0} mas" -f ($agregados - $listaAdd.Count) } else { '' }))
+Log ("Detalle de archivos: {0}\reemplazados.txt y agregados.txt" -f $Bdir)
 Log "========================================"
 Log "Log: $LogFile"
 Log ("Respaldo para revertir: {0}" -f $Bdir)

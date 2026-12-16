@@ -152,29 +152,26 @@
 
     <!-- DESPLEGAR COMPONENTES -->
     <div class="panel" id="pDesplegar">
-      <h3 style="margin-top:0">Componentes a desplegar (.zip)</h3>
       <input type="file" id="fZip">
-      <div class="hint" id="zipInfo">Elija el <b>.zip</b> de componentes. Se copia a <code id="zipRuta"></code> y se fusiona en <code>D:\PixelPos</code>: reemplaza los archivos del mismo nombre, agrega los nuevos y <b>nunca borra</b> los demás.</div>
-      <h3>¿Qué hacer en la tienda?</h3>
-      <div class="seg seg2">
+      <div class="hint" id="zipInfo">Elija el <b>.zip/.7z</b>. Se copia a <code id="zipRuta"></code> y se fusiona en <code>D:\PixelPos</code> (reemplaza, agrega, no borra).</div>
+      <div class="seg seg2" style="margin-top:10px">
         <label><input type="radio" name="modo" value="auto" checked>Copiar y ejecutar</label>
         <label><input type="radio" name="modo" value="solo">Solo copiar el .zip</label>
       </div>
       <div class="hint" id="modoHint"></div>
-      <div class="opt" style="margin-top:8px"><input type="checkbox" id="depDesp" checked><label for="depDesp">Después de copiar, depurar en <code>D:\Despliegues</code> lo que tenga más de <input type="number" id="depDespDias" value="30" min="1"> días</label></div>
-      <details class="alt" id="scriptDespDet">
-        <summary>Script de despliegue: <b>Desplegar_PixelPOS.ps1</b> (incluido) — clic para usar otro</summary>
-        <div class="hint" style="margin-top:8px">El incluido detiene servicios y apps, <b>respalda</b>, fusiona en <code>D:\PixelPos</code> y reinicia servicios. Puede reemplazarlo por uno propio:</div>
-        <input type="file" id="fScriptDesp" accept=".ps1,.bat" style="margin-top:6px">
+      <details class="alt">
+        <summary>Opciones del despliegue</summary>
+        <div class="opt" style="margin-top:8px"><input type="checkbox" id="depDesp" checked><label for="depDesp">Al terminar, depurar <code>D:\Despliegues</code> con más de <input type="number" id="depDespDias" value="30" min="1"> días</label></div>
+        <div class="row" style="margin-top:8px"><input type="file" id="fScriptDesp" accept=".ps1,.bat"><span class="small muted">Usar otro script en vez del incluido</span></div>
         <div class="hint" id="scriptDespInfo"></div>
       </details>
-      <div class="subpanel warn">
-        <h3 style="color:var(--err)">↩ Revertir último despliegue</h3>
-        <div class="hint">Regresa cada tienda al estado <b>anterior</b> al último despliegue usando el respaldo que guardó el script: detiene servicios/apps, restaura los archivos reemplazados, quita los agregados y reinicia servicios.</div>
+      <details class="alt">
+        <summary style="color:var(--err)">↩ Revertir último despliegue</summary>
+        <div class="hint" style="margin-top:8px">Regresa cada tienda al estado <b>anterior</b> (restaura lo reemplazado, quita lo agregado) usando el respaldo del script.</div>
         <button class="danger" id="btnRevertir" style="margin-top:8px;padding:7px 12px;font-size:13px">↩ Revertir en <span class="selN">0</span> tiendas</button>
         <div id="revAlert"></div>
-      </div>
-      <div class="alert info" style="margin-top:10px">Las aplicaciones las <b>reabre la tienda a mano</b> (el script solo reinicia servicios): <b>impPixel</b> en todas, y además <b>ImpresionEtiqueta</b> en Papa Johns (tiendas <code>PJ…</code> o IP <code>10.89.x.x</code>).</div>
+      </details>
+      <div class="hint" style="margin-top:8px">Las apps las <b>reabre la tienda a mano</b>: <b>impPixel</b> (y <b>ImpresionEtiqueta</b> en Papa Johns).</div>
     </div>
 
     <!-- EJECUTAR -->
@@ -230,9 +227,9 @@
     </div>
 
     <!-- OPCIONES DE EJECUCIÓN (compartidas: Desplegar y Ejecutar) -->
-    <div id="optEjec">
-      <h3>Opciones de ejecución</h3>
-      <div class="kv">
+    <details class="alt" id="optEjec">
+      <summary>Opciones de ejecución (método, tiempo máximo)</summary>
+      <div class="kv" style="margin-top:8px">
         <span>Método</span>
         <select id="metodo">
           <option value="tarea">Tarea programada (recomendado con antivirus EDR)</option>
@@ -243,9 +240,8 @@
         <span>Tiempo máximo</span>
         <span><input type="number" id="timeout" value="600" min="30" step="30"> segundos por tienda</span>
       </div>
-      <div class="opt"><input type="checkbox" id="conservar"><label for="conservar">Conservar script y log en <code>D:\Despliegues\_scripts</code> (por defecto se borran al terminar)</label></div>
-      <div class="hint" id="optEjecHint">El script corre como SYSTEM, sin ventana en la tienda; su log y código de salida se leen de vuelta para la trazabilidad.</div>
-    </div>
+      <div class="opt" style="margin-top:8px"><input type="checkbox" id="conservar"><label for="conservar">Conservar script y log en <code>D:\Despliegues\_scripts</code></label></div>
+    </details>
   </div>
 
   <div class="card">
@@ -815,11 +811,11 @@ function resumenDesp(x){
   const pick = re => { const l = lines.filter(z => re.test(z)).pop(); return l ? l.replace(re, '').trim() : ''; };
   let res = pick(/^.*?RESULTADO:\s*/);
   res = res.replace(/\.?\s*Reabrir en tienda:.*$/i, '').trim();
+  const bk = pick(/^Respaldo para revertir:\s*/i);
   return {
     rep: +mk[1], add: +mk[2], resultado: res,
     reabrir: pick(/^.*?Reabrir en tienda:\s*/i),
-    repList: pick(/^Reemplazados\s*\(\d+\):\s*/i),
-    addList: pick(/^Agregados\s*\(\d+\):\s*/i)
+    respaldo: bk, detalle: bk ? bk.replace(/\\+$/, '') + '\\reemplazados.txt' : ''
   };
 }
 /* Celda DETALLE ordenada: titular + notas de reemplazados/agregados */
@@ -840,16 +836,16 @@ function celdaDetalle(x){
 function panelCambios(x){
   const r = resumenDesp(x);
   if (!r) return '';
-  const caja = (titulo, color, n, lista, desc) =>
-    `<div style="flex:1;min-width:230px;border:1px solid ${color};border-radius:8px;padding:8px 10px;background:#fff">`
-    + `<div style="font-weight:700;color:${color}">${titulo}: ${n}</div>`
-    + `<div class="small muted" style="margin:2px 0 5px">${desc}</div>`
-    + (lista ? `<div class="small" style="word-break:break-word;line-height:1.5">${esc(lista)}</div>` : '<div class="small muted">—</div>')
+  const caja = (titulo, color, n, desc) =>
+    `<div style="flex:1;min-width:210px;border:1px solid ${color};border-radius:8px;padding:8px 10px;background:#fff">`
+    + `<div style="font-weight:700;color:${color};font-size:15px">${titulo}: ${n}</div>`
+    + `<div class="small muted" style="margin-top:3px">${desc}</div>`
     + `</div>`;
   return `<div class="row" style="gap:10px;align-items:stretch;margin:6px 0 2px">`
-    + caja('&#8635; Reemplazados', 'var(--ok)', r.rep, r.repList, 'Ya existian en D:\\PixelPos; su version anterior se guardo en el respaldo (se puede revertir).')
-    + caja('&#43; Agregados', 'var(--blue)', r.add, r.addList, 'Archivos nuevos que antes no estaban en la tienda.')
-    + `</div>`;
+    + caja('&#8635; Reemplazados', 'var(--ok)', r.rep, 'Ya existian en D:\\PixelPos; su version anterior se guardo en el respaldo (se puede revertir).')
+    + caja('&#43; Agregados', 'var(--blue)', r.add, 'Archivos nuevos que antes no estaban en la tienda.')
+    + `</div>`
+    + (r.detalle ? `<div class="small muted" style="margin:2px 0 2px">Lista completa de archivos (en el servidor de la tienda): <code>${esc(r.detalle)}</code> y <code>agregados.txt</code></div>` : '');
 }
 function renderProgreso(){
   if (!estado) return;
