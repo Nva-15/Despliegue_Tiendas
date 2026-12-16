@@ -316,11 +316,31 @@ try {
 # ---------- 5. fusionar en el destino (robocopy /E /IS, sin borrar lo demás) ----------
 Log "---------- Copiando componentes a $Destino (reemplaza y agrega, no borra) ----------"
 $rcLog = Join-Path $LogDir ('robocopy_{0}.log' -f (Get-Date -Format 'yyyyMMdd_HHmmss'))
+$NoCopiados = 0
 # /E subcarpetas incl. vacías | /IS copia aunque sean iguales | sin /PURGE ni /MIR = no borra nada existente
-& robocopy.exe $Origen $Destino /E /IS /R:2 /W:3 /NP /NDL /NFL /LOG:$rcLog | Out-Null
+& robocopy.exe $Origen $Destino /E /IS /R:3 /W:5 /NP /NDL /NFL /LOG:$rcLog | Out-Null
 $rc = $LASTEXITCODE
 Log ("robocopy termino con codigo {0} ({1})." -f $rc, $(if ($rc -lt 8) { 'OK' } else { 'con errores' }))
-if ($rc -ge 8) { $Errores++; Log "Revise $rcLog" }
+if ($rc -ge 8) {
+    $Errores++
+    # extraer del log de robocopy los archivos que NO se pudieron copiar (suelen estar en uso)
+    $fallidos = @()
+    try {
+        foreach ($ln in @(Get-Content -LiteralPath $rcLog -ErrorAction SilentlyContinue)) {
+            if ($ln -match 'ERROR\s+\d+\s+\(0x[0-9A-Fa-f]+\)\s+Copying File\s+(.+?)\s*$') { $fallidos += $Matches[1].Trim() }
+        }
+    } catch {}
+    $fallidos = @($fallidos | Select-Object -Unique)
+    $NoCopiados = $fallidos.Count
+    if ($NoCopiados -gt 0) {
+        Set-Content -LiteralPath (Join-Path $Bdir 'no_copiados.txt') -Value $fallidos -Encoding UTF8
+        $muestra = @($fallidos | Select-Object -First 15 | ForEach-Object { Split-Path $_ -Leaf })
+        Log ("ATENCION: {0} archivo(s) NO se copiaron (en uso o sin permiso): {1}{2}" -f $NoCopiados, ($muestra -join ', '), $(if ($NoCopiados -gt $muestra.Count) { " ... y {0} mas" -f ($NoCopiados - $muestra.Count) } else { '' }))
+        Log ("Lista completa en: {0}\no_copiados.txt. Suele ser una app abierta (impPixel) o el antivirus: cierrela y vuelva a desplegar." -f $Bdir)
+    } else {
+        Log "Revise $rcLog"
+    }
+}
 
 # ---------- 6. reiniciar servicios ----------
 Iniciar-Todo
@@ -333,12 +353,12 @@ $apps = Aviso-Reabrir
 $camb = "{0} reemplazados, {1} agregados" -f $reemplazados, $agregados
 Log "========================================"
 Log "RESUMEN DE CAMBIOS EN $Destino"
-Log ("CAMBIOS: reemplazados={0} agregados={1}" -f $reemplazados, $agregados)
-Log ("Detalle de archivos: {0}\reemplazados.txt y agregados.txt" -f $Bdir)
+Log ("CAMBIOS: reemplazados={0} agregados={1} nocopiados={2}" -f $reemplazados, $agregados, $NoCopiados)
+Log ("Detalle de archivos: {0}\reemplazados.txt y agregados.txt{1}" -f $Bdir, $(if ($NoCopiados -gt 0) { ' (y no_copiados.txt)' } else { '' }))
 Log "========================================"
 Log "Log: $LogFile"
 Log ("Respaldo para revertir: {0}" -f $Bdir)
-if ($rc -ge 8)     { Log ("RESULTADO: ERROR al copiar los componentes ({0}). Reabrir en tienda: {1}" -f $camb, $apps); exit 1 }
+if ($rc -ge 8)     { Log ("RESULTADO: {0} archivo(s) NO se copiaron (en uso en la tienda); el resto si ({1}). Cierre impPixel/otras apps y vuelva a desplegar. Reabrir en tienda: {2}" -f $NoCopiados, $camb, $apps); exit 1 }
 if ($Fallos -gt 0) { Log ("RESULTADO: componentes copiados ({0}), pero {1} servicio(s) no quedaron en ejecucion. Reabrir en tienda: {2}" -f $camb, $Fallos, $apps); exit 1 }
 if ($Errores -gt 0) { Log ("RESULTADO: despliegue completado con {0} aviso(s) ({1}). Reabrir en tienda: {2}" -f $Errores, $camb, $apps); exit 0 }
 Log ("RESULTADO: COMPONENTES DESPLEGADOS Y SERVICIOS EN EJECUCION ({0}). Reabrir en tienda: {1}" -f $camb, $apps)

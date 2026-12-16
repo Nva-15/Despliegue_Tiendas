@@ -808,7 +808,7 @@ function copiarPre(btn){
 /* Parsea la salida de un despliegue para separar "reemplazados" y "agregados" */
 function resumenDesp(x){
   const sal = x.salida || '';
-  const mk = sal.match(/CAMBIOS:\s*reemplazados=(\d+)\s+agregados=(\d+)/i);
+  const mk = sal.match(/CAMBIOS:\s*reemplazados=(\d+)\s+agregados=(\d+)(?:\s+nocopiados=(\d+))?/i);
   if (!mk) return null;
   const lines = sal.split(/\r?\n/).map(l => l.replace(/^\s*\[[^\]]*\]\s*/, '').trim());
   const pick = re => { const l = lines.filter(z => re.test(z)).pop(); return l ? l.replace(re, '').trim() : ''; };
@@ -816,7 +816,7 @@ function resumenDesp(x){
   res = res.replace(/\.?\s*Reabrir en tienda:.*$/i, '').trim();
   const bk = pick(/^Respaldo para revertir:\s*/i);
   return {
-    rep: +mk[1], add: +mk[2], resultado: res,
+    rep: +mk[1], add: +mk[2], noc: +(mk[3] || 0), resultado: res,
     reabrir: pick(/^.*?Reabrir en tienda:\s*/i),
     respaldo: bk, detalle: bk ? bk.replace(/\\+$/, '') + '\\reemplazados.txt' : ''
   };
@@ -830,6 +830,7 @@ function celdaDetalle(x){
       + `<div class="row" style="gap:5px;margin-top:4px">`
       + `<span class="badge b-ok" title="Archivos que ya existian y se reemplazaron (su version anterior quedo en el respaldo)">&#8635; ${r.rep} reemplazados</span>`
       + `<span class="badge b-blue" title="Archivos nuevos que antes no estaban y se agregaron">&#43; ${r.add} agregados</span>`
+      + (r.noc ? `<span class="badge b-err" title="No se pudieron copiar: estaban en uso en la tienda. Cierre las apps y vuelva a desplegar.">&#9888; ${r.noc} no copiados</span>` : '')
       + `</div>`
       + (r.reabrir ? `<div class="small muted" style="margin-top:3px">Reabrir a mano: <b>${esc(r.reabrir)}</b></div>` : '');
   }
@@ -847,8 +848,9 @@ function panelCambios(x){
   return `<div class="row" style="gap:10px;align-items:stretch;margin:6px 0 2px">`
     + caja('&#8635; Reemplazados', 'var(--ok)', r.rep, 'Ya existian en D:\\PixelPos; su version anterior se guardo en el respaldo (se puede revertir).')
     + caja('&#43; Agregados', 'var(--blue)', r.add, 'Archivos nuevos que antes no estaban en la tienda.')
+    + (r.noc ? caja('&#9888; No copiados', 'var(--err)', r.noc, 'Estaban en uso al desplegar. Cierre impPixel u otras apps y vuelva a desplegar. Ver no_copiados.txt en el respaldo.') : '')
     + `</div>`
-    + (r.detalle ? `<div class="small muted" style="margin:2px 0 2px">Lista completa de archivos (en el servidor de la tienda): <code>${esc(r.detalle)}</code> y <code>agregados.txt</code></div>` : '');
+    + (r.detalle ? `<div class="small muted" style="margin:2px 0 2px">Lista completa de archivos (en el servidor de la tienda): <code>${esc(r.detalle)}</code> y <code>agregados.txt</code>${r.noc ? ' y <code>no_copiados.txt</code>' : ''}</div>` : '');
 }
 function renderProgreso(){
   if (!estado) return;
@@ -976,9 +978,9 @@ $('fRes').onchange = async e => {
 $('btnXlsx').onclick = () => {
   if (!estado) return;
   const rows = estado.items.map(x => { const r = resumenDesp(x); return { Marca: x.marca, Codigo: x.codigo, Tienda: x.tienda, IP: x.ip, Sistema: x.sistema, Estado: x.estado,
-    Credencial: x.credencial, Reemplazados: r ? r.rep : '', Agregados: r ? r.add : '', Detalle: x.detalle, Inicio: x.inicio, Fin: x.fin, Salida: (x.salida || '').slice(0, 32000) }; });
+    Credencial: x.credencial, Reemplazados: r ? r.rep : '', Agregados: r ? r.add : '', 'No copiados': r ? r.noc : '', Detalle: x.detalle, Inicio: x.inicio, Fin: x.fin, Salida: (x.salida || '').slice(0, 32000) }; });
   const ws = XLSX.utils.json_to_sheet(rows);
-  ws['!cols'] = [{wch:12},{wch:8},{wch:34},{wch:14},{wch:10},{wch:20},{wch:12},{wch:13},{wch:11},{wch:70},{wch:19},{wch:19},{wch:60}];
+  ws['!cols'] = [{wch:12},{wch:8},{wch:34},{wch:14},{wch:10},{wch:20},{wch:12},{wch:13},{wch:11},{wch:11},{wch:70},{wch:19},{wch:19},{wch:60}];
   ws['!autofilter'] = { ref: ws['!ref'] };
   const m = estado.meta || {};
   const res = Object.entries(estado.items.reduce((a, x) => (a[x.estado] = (a[x.estado] || 0) + 1, a), {})).map(([Estado, Tiendas]) => ({Estado, Tiendas}));
